@@ -34,9 +34,21 @@ def _coordinates(shape: tuple[int, ...], *, device: torch.device, dtype: torch.d
     return torch.stack(cols, dim=-1).reshape(-1, len(shape))
 
 
-def _integer_coordinates(shape: tuple[int, ...], *, device: torch.device) -> Tensor:
-    axes = [torch.arange(n, device=device, dtype=torch.long) for n in shape]
-    return torch.stack(torch.meshgrid(*axes, indexing="ij"), dim=-1).reshape(-1, len(shape))
+def _support_mask(
+    shape: tuple[int, ...],
+    support_coefficients: tuple[int, ...],
+    modulus: int,
+    residue: int,
+    *,
+    device: torch.device,
+) -> Tensor:
+    flat = torch.arange(math.prod(shape), device=device, dtype=torch.long)
+    key = torch.zeros_like(flat)
+    for axis, (size, coefficient) in enumerate(zip(shape, support_coefficients)):
+        stride = math.prod(shape[axis + 1:])
+        coordinate = (flat // stride) % size
+        key += coefficient * coordinate
+    return key.remainder(modulus) == residue
 
 
 def _design(coords: Tensor, powers: tuple[tuple[int, ...], ...]) -> Tensor:
@@ -251,19 +263,16 @@ def _equation_dense(
     residue: int, powers: tuple[tuple[int, ...], ...], coefficients: Tensor,
     *, device: torch.device, dtype: torch.dtype,
 ) -> Tensor:
-    coords_i = _integer_coordinates(shape, device=device)
-    mask = torch.zeros(coords_i.shape[0], device=device, dtype=torch.bool)
-    for axis, coefficient in enumerate(support_coefficients):
-        mask |= torch.zeros_like(mask)  # keep mask allocation on the target device
-        if axis == 0:
-            key = coefficient * coords_i[:, axis]
-        else:
-            key = key + coefficient * coords_i[:, axis]
-    mask = key.remainder(modulus) == residue
-    coords = _coordinates(shape, device=device, dtype=dtype)
-    values = _design(coords, powers) @ coefficients.to(device=device, dtype=dtype)
+    mask = _support_mask(
+        shape, support_coefficients, modulus, residue, device=device
+    )
     dense = torch.zeros(math.prod(shape), device=device, dtype=dtype)
-    dense[mask] = values[mask]
+    if all(not any(power) for power in powers):
+        dense[mask] = coefficients[0].to(device=device, dtype=dtype)
+    else:
+        coords = _coordinates(shape, device=device, dtype=dtype)
+        values = _design(coords, powers) @ coefficients.to(device=device, dtype=dtype)
+        dense[mask] = values[mask]
     return dense.reshape(shape)
 
 
@@ -275,19 +284,19 @@ def _candidate_equations(
     patterns: dict[int, tuple[tuple[int, ...], ...]],
 ) -> tuple[list[tuple[Equation, Tensor, int]], int]:
     shape = tuple(residual.shape)
-    ndim = len(shape)
     device = residual.device
-    coords_i = _integer_coordinates(shape, device=device)
-    coords = _coordinates(shape, device=device, dtype=torch.float64)
-    powers = _powers(ndim, degree)
+    coords = _coordinates(shape, device=device, dtype=torch.float64) if degree else None
+    powers = _powers(len(shape), degree)
     flat_residual = residual.reshape(-1)
     candidates: list[tuple[Equation, Tensor, int]] = []
     scored = 0
+    flat_index = torch.arange(residual.numel(), device=device, dtype=torch.long)
     for modulus in moduli:
         for support_coefficients in patterns[modulus]:
-            keys = torch.zeros(coords_i.shape[0], device=device, dtype=torch.long)
-            for axis, coefficient in enumerate(support_coefficients):
-                keys += coefficient * coords_i[:, axis]
+            keys = torch.zeros_like(flat_index)
+            for axis, (size, coefficient) in enumerate(zip(shape, support_coefficients)):
+                stride = math.prod(shape[axis + 1:])
+                keys += coefficient * ((flat_index // stride) % size)
             keys.remainder_(modulus)
             for residue in range(modulus):
                 mask = keys == residue
@@ -295,10 +304,15 @@ def _candidate_equations(
                 if count < len(powers):
                     continue
                 scored += 1
-                design = _design(coords[mask], powers)
                 target = flat_residual[mask]
                 try:
-                    coefficients = torch.linalg.lstsq(design, target.to(dtype=torch.float64)).solution
+                    if degree == 0:
+                        coefficients = target.to(dtype=torch.float64).mean().reshape(1)
+                    else:
+                        design = _design(coords[mask], powers)
+                        coefficients = torch.linalg.lstsq(
+                            design, target.to(dtype=torch.float64)
+                        ).solution
                 except RuntimeError:
                     continue
                 equation = Equation(
@@ -309,7 +323,6 @@ def _candidate_equations(
                     shape, modulus, support_coefficients, residue, powers,
                     equation.coefficients, device=device, dtype=residual.dtype,
                 )
-                # Score the actual source-dtype equation evaluator.
                 removed = int(((flat_residual == dense.reshape(-1)) & (dense.reshape(-1) != 0)).sum())
                 if removed == 0:
                     continue
