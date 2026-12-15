@@ -532,9 +532,12 @@ def fit_equation_cover(
             break
         # Maximize exactly eliminated values per stored scalar coefficient.
         def passes_validation(candidate: tuple[Equation, Tensor, float, float, int, float]) -> bool:
+            # Higher-degree equations spend more fitted degrees of freedom;
+            # require stronger held-out evidence before activating a family.
+            complexity_factor = 0.5 if degree == 0 else 4.0
             return candidate[3] >= max(
                 min_candidate_r2,
-                0.5 * candidate[0].coefficients.numel() / max(candidate[4], 1),
+                complexity_factor * candidate[0].coefficients.numel() / max(candidate[4], 1),
             )
 
         strict_useful = [candidate for candidate in candidates if passes_validation(candidate)]
