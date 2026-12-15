@@ -51,6 +51,11 @@ def _support_mask(
     return key.remainder(modulus) == residue
 
 
+def _integer_coordinates(shape: tuple[int, ...], *, device: torch.device) -> Tensor:
+    axes = [torch.arange(n, device=device, dtype=torch.long) for n in shape]
+    return torch.stack(torch.meshgrid(*axes, indexing="ij"), dim=-1).reshape(-1, len(shape))
+
+
 def _design(coords: Tensor, powers: tuple[tuple[int, ...], ...]) -> Tensor:
     return torch.stack(
         [torch.prod(coords.pow(torch.tensor(p, device=coords.device, dtype=coords.dtype)), dim=-1)
