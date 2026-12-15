@@ -391,8 +391,11 @@ def _candidate_equations(
                 except RuntimeError:
                     continue
 
-                before_sse = torch.sum(target_validation.square())
-                after_sse = torch.sum((target_validation - prediction_validation).square())
+                # Median fitting minimizes L1 loss; score it with the same
+                # robust objective rather than squared error, which can reject
+                # a valid small component when sparse outliers dominate energy.
+                before_sse = torch.sum(target_validation.abs())
+                after_sse = torch.sum((target_validation - prediction_validation).abs())
                 reduction = float(before_sse - after_sse)
                 r2 = reduction / max(float(before_sse), 1e-30)
                 equation = Equation(
@@ -404,8 +407,8 @@ def _candidate_equations(
                     equation.coefficients, device=device, dtype=residual.dtype,
                 )
                 full_prediction = dense.reshape(-1)[mask].to(torch.float64)
-                full_before = torch.sum(target_all.square())
-                full_after = torch.sum((target_all - full_prediction).square())
+                full_before = torch.sum(target_all.abs())
+                full_after = torch.sum((target_all - full_prediction).abs())
                 full_reduction = float(full_before - full_after)
                 if full_reduction > 0.0:
                     candidates.append((
@@ -518,7 +521,7 @@ def fit_equation_cover(
         active_families.add((equation.modulus, equation.support_coefficients))
         selected_support_residues.add((equation.modulus, equation.support_coefficients, equation.residue))
         next_residual = residual - dense
-        if float(next_residual.square().sum()) >= float(residual.square().sum()):
+        if float(next_residual.abs().sum()) >= float(residual.abs().sum()):
             break
         equations.append(equation)
         # Remove only floating-point cancellation noise introduced by
