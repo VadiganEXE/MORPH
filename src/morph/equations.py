@@ -122,10 +122,9 @@ class _Equation(nn.Module):
         self.modulus = equation.modulus
         self.support_coefficients = equation.support_coefficients
         self.residue = equation.residue
-        matrix = torch.zeros((len(out_powers), len(input_powers)), dtype=dtype)
-        for power, value in zip(equation.powers, equation.coefficients):
-            matrix[out_powers.index((power[0],)), input_powers.index(power[1:])] += value.to(dtype)
-        self.register_buffer("coefficient_matrix", matrix.contiguous())
+        self.register_buffer(
+            "coefficients", equation.coefficients.to(dtype=dtype).contiguous()
+        )
 
 
 
@@ -195,7 +194,7 @@ class EquationCoverLinear(nn.Module):
                 coefficients_by_residue = torch.zeros((modulus,), dtype=dtype)
                 for equation_index in equation_indices:
                     equation = self.equations[equation_index]
-                    coefficients_by_residue[equation.residue] += equation.coefficient_matrix[0, 0]
+                    coefficients_by_residue[equation.residue] += equation.coefficients[0]
                 row_residues = torch.arange(modulus, dtype=torch.long)
                 input_residues = torch.arange(modulus, dtype=torch.long)
                 lookup = coefficients_by_residue[
@@ -257,14 +256,29 @@ class EquationCoverLinear(nn.Module):
                 selected = moments.index_select(1, output_keys.reshape(-1)).reshape(
                     work.shape[0], len(group), self.out_features, -1
                 )
+                powers = self._equation_metadata[equation_indices[0]][3]
+                term_out = torch.tensor(
+                    [out_powers.index((power[0],)) for power in powers],
+                    device=work.device, dtype=torch.long,
+                )
+                term_in = torch.tensor(
+                    [input_powers.index(power[1:]) for power in powers],
+                    device=work.device, dtype=torch.long,
+                )
+                term_selected = torch.stack([
+                    selected[..., out_index, in_index]
+                    for out_index, in_index in zip(term_out.tolist(), term_in.tolist())
+                ], dim=-1)
                 coefficient_stack = torch.stack([
-                    equation.coefficient_matrix.to(dtype=work_dtype)
+                    equation.coefficients.to(dtype=work_dtype)
                     for equation in group
                 ])
-                out = out + torch.einsum(
-                    "beom,eam,oa->bo", selected,
-                    coefficient_stack, output_basis,
-                )
+                term_out_basis = output_basis.index_select(1, term_out)
+                out = out + (
+                    term_selected
+                    * coefficient_stack.unsqueeze(0).unsqueeze(2)
+                    * term_out_basis.unsqueeze(0).unsqueeze(0)
+                ).sum(dim=-1).sum(dim=1)
         if self.residual_dense.numel():
             out = out + F.linear(work, self.residual_dense.reshape(self.out_features, self.in_features).to(dtype=work_dtype))
         elif self.residual_values.numel():
@@ -285,10 +299,7 @@ class EquationCoverLinear(nn.Module):
         out_powers = tuple(sorted({(p[0],) for p in first_powers}))
         for module, metadata in zip(self.equations, self._equation_metadata):
             modulus, support_coefficients, residue, powers = metadata
-            coefficients = torch.stack([
-                module.coefficient_matrix[out_powers.index((power[0],)), input_powers.index(power[1:])]
-                for power in powers
-            ])
+            coefficients = module.coefficients
             result += _equation_dense(
                 self.weight_shape, modulus, support_coefficients,
                 residue, powers, coefficients,
