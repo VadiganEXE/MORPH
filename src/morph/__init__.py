@@ -6,6 +6,7 @@ from .coordinate import (
     decompose_equation_table,
     decompose_equation_cube,
 )
+from .sequential import SequentialEquationLinear, SequentialReport, StageReport, decompose_sequential
 from .structured import (
     StructuredReport,
     MonarchLinear,
@@ -28,4 +29,8 @@ __all__ = [
     "ButterflyLinear",
     "decompose_monarch",
     "decompose_butterfly",
+    "SequentialEquationLinear",
+    "SequentialReport",
+    "StageReport",
+    "decompose_sequential",
 ]
