@@ -1,0 +1,1 @@
+CI trigger for stricter multi-residue family activation and lower per-residue score threshold.
