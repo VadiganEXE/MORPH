@@ -41,7 +41,7 @@ def timed(fn, repeats=40):
     return (time.perf_counter() - start) * 1000.0 / repeats
 
 
-def run_case(name, weight, planted_equations, max_equations=40):
+def run_case(name, weight, planted_equations, max_equations=64):
     start = time.perf_counter()
     operator, report = fit_equation_cover(
         weight,
@@ -63,6 +63,10 @@ def run_case(name, weight, planted_equations, max_equations=40):
         "shape": list(weight.shape),
         "planted_equation_components": planted_equations,
         "discovered_equations": report.equation_count,
+        "discovered_support_families": {
+            str((modulus, support)): sum(1 for m, support, _, _ in operator._equation_metadata if m == modulus and support == support)
+            for modulus, support, _, _ in operator._equation_metadata
+        },
         "candidate_count": report.candidate_count,
         "represented_fraction": report.represented_fraction,
         "residual_fraction": report.residual_fraction,
@@ -84,14 +88,16 @@ def run_case(name, weight, planted_equations, max_equations=40):
 def main():
     torch.set_num_threads(1)
     signal = build_matrix()
-    sparse_corrupt, _ = corrupt_sparse(signal, 0.10)
+    sparse_corrupt_5, _ = corrupt_sparse(signal, 0.05)
+    sparse_corrupt_10, _ = corrupt_sparse(signal, 0.10)
     torch.manual_seed(20261217)
     dense_noise = signal + torch.randn_like(signal) * (float(signal.std()) * 0.10)
     torch.manual_seed(20261218)
     random_control = torch.randn_like(signal) * float(signal.std())
     results = [
         run_case("32_equations_exact", signal, 32),
-        run_case("32_equations_plus_10pct_sparse_random_outliers", sparse_corrupt, 32),
+        run_case("32_equations_plus_5pct_sparse_random_outliers", sparse_corrupt_5, 32),
+        run_case("32_equations_plus_10pct_sparse_random_outliers", sparse_corrupt_10, 32),
         run_case("32_equations_plus_10pct_dense_gaussian_noise", dense_noise, 32),
         run_case("fully_random_gaussian_control", random_control, 0),
     ]
