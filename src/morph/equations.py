@@ -261,13 +261,6 @@ def _candidate_equations(
                     coefficients = torch.linalg.lstsq(design, target).solution
                 except RuntimeError:
                     continue
-                predicted = (design @ coefficients).to(dtype=residual.dtype)
-                # Equation coefficients are stored in the source dtype. Score
-                # exact zeros after subtraction, not merely low least-squares loss.
-                next_values = target - predicted
-                removed = int((next_values == 0).sum())
-                if removed == 0:
-                    continue
                 equation = Equation(
                     modulus, support_coefficients, residue, powers,
                     coefficients.to(dtype=residual.dtype).detach().cpu(),
@@ -276,6 +269,10 @@ def _candidate_equations(
                     shape, modulus, support_coefficients, residue, powers,
                     equation.coefficients, device=device, dtype=residual.dtype,
                 )
+                # Score the actual source-dtype equation evaluator.
+                removed = int(((flat_residual == dense.reshape(-1)) & (dense.reshape(-1) != 0)).sum())
+                if removed == 0:
+                    continue
                 candidates.append((equation, dense, removed))
                 scored += 1
     return candidates, scored
