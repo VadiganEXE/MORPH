@@ -50,6 +50,7 @@ def main() -> None:
     parser.add_argument("--kinds", nargs="+", choices=["smooth", "mixed", "random"], default=["smooth", "mixed", "random"])
     parser.add_argument("--batch", type=int, default=4)
     parser.add_argument("--repeats", type=int, default=30)
+    parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--dtype", choices=["float32", "float64"], default="float32")
     parser.add_argument("--residual-fractions", nargs="+", type=float, default=[0.01, 0.05, 0.10, 0.20])
     args = parser.parse_args()
@@ -57,6 +58,9 @@ def main() -> None:
     if device.type == "cuda" and not torch.cuda.is_available():
         raise SystemExit("CUDA requested but unavailable")
     dtype = getattr(torch, args.dtype)
+    if args.threads < 1:
+        raise SystemExit("--threads must be positive")
+    torch.set_num_threads(args.threads)
     torch.manual_seed(20261214)
 
     for n in args.sizes:
