@@ -57,11 +57,11 @@ def median_latency_ms(fn, *, warmup: int, repeats: int) -> float:
 
 
 def equation_only(model, x: torch.Tensor) -> torch.Tensor:
-    work = x.to(torch.float64)
+    work = x.to(torch.float32)
     result = torch.zeros((*x.shape[:-1], model.out_features),
-                         dtype=torch.float64, device=x.device)
+                         dtype=torch.float32, device=x.device)
     for stage in model.stages:
-        result = result + stage(work)
+        result.add_(stage(work))
     return result.to(dtype=x.dtype)
 
 
