@@ -257,18 +257,17 @@ class EquationCoverLinear(nn.Module):
                     work.shape[0], len(group), self.out_features, -1
                 )
                 powers = self._equation_metadata[equation_indices[0]][3]
-                term_out = torch.tensor(
-                    [out_powers.index((power[0],)) for power in powers],
-                    device=work.device, dtype=torch.long,
-                )
-                term_in = torch.tensor(
-                    [input_powers.index(power[1:]) for power in powers],
-                    device=work.device, dtype=torch.long,
-                )
+                input_powers = tuple(sorted({power[1:] for power in powers}))
+                out_powers = tuple(sorted({(power[0],) for power in powers}))
+                term_out_indices = [out_powers.index((power[0],)) for power in powers]
+                term_in_indices = [input_powers.index(power[1:]) for power in powers]
                 term_selected = torch.stack([
                     selected[..., out_index, in_index]
-                    for out_index, in_index in zip(term_out.tolist(), term_in.tolist())
+                    for out_index, in_index in zip(term_out_indices, term_in_indices)
                 ], dim=-1)
+                term_out = torch.tensor(
+                    term_out_indices, device=work.device, dtype=torch.long
+                )
                 coefficient_stack = torch.stack([
                     equation.coefficients.to(dtype=work_dtype)
                     for equation in group
