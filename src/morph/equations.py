@@ -15,6 +15,7 @@ from typing import Iterable
 
 import torch
 from torch import Tensor, nn
+import torch.nn.functional as F
 
 
 def _powers(ndim: int, degree: int) -> tuple[tuple[int, ...], ...]:
@@ -147,6 +148,7 @@ class EquationCoverLinear(nn.Module):
         residual_values: Tensor,
         *,
         dtype: torch.dtype,
+        residual_dense: Tensor | None = None,
     ):
         super().__init__()
         if len(shape) not in (2, 3):
@@ -188,6 +190,8 @@ class EquationCoverLinear(nn.Module):
             stride *= shape[axis]
         self.register_buffer("residual_in", flat_input.contiguous())
         self.register_buffer("residual_values", residual_values.to(dtype=dtype).contiguous())
+        dense_buffer = residual_dense.to(dtype=dtype).contiguous() if residual_dense is not None else torch.empty((0,), dtype=dtype)
+        self.register_buffer("residual_dense", dense_buffer)
         self._equation_metadata = tuple(
             (e.modulus, e.support_coefficients, e.residue, e.powers)
             for e in equation_list
@@ -204,16 +208,21 @@ class EquationCoverLinear(nn.Module):
                 flat, self.input_features, self.out_basis,
                 self.input_integer, self.out_integer,
             )
-        if self.residual_values.numel():
+        if self.residual_dense.numel():
+            out = out + F.linear(flat, self.residual_dense.reshape(self.out_features, self.in_features).to(dtype=flat.dtype))
+        elif self.residual_values.numel():
             contributions = flat.index_select(1, self.residual_in) * self.residual_values.to(dtype=flat.dtype)
             out.index_add_(1, self.residual_out, contributions)
         return out.reshape(*original_shape, self.out_features)
 
     def dense_weight(self) -> Tensor:
         """Validation-only reconstruction; never called by forward."""
-        result = self.residual_values.new_zeros(self.weight_shape)
-        if self.residual_values.numel():
-            result[tuple(self._residual_coordinates().T)] = self.residual_values
+        if self.residual_dense.numel():
+            result = self.residual_dense.clone()
+        else:
+            result = self.residual_values.new_zeros(self.weight_shape)
+            if self.residual_values.numel():
+                result[tuple(self._residual_coordinates().T)] = self.residual_values
         first_powers = self._equation_metadata[0][3] if self._equation_metadata else ()
         input_powers = tuple(sorted({p[1:] for p in first_powers}))
         out_powers = tuple(sorted({(p[0],) for p in first_powers}))
@@ -370,7 +379,14 @@ def fit_equation_cover(
 
     nz = torch.nonzero(residual, as_tuple=False)
     values = residual[tuple(nz.T)] if nz.numel() else residual.new_empty((0,))
-    model = EquationCoverLinear(shape, equations, nz, values, dtype=weight.dtype)
+    dense_fallback = residual if residual_count > math.floor(original.numel() * 0.20) else None
+    if dense_fallback is not None:
+        nz = torch.empty((0, weight.ndim), dtype=torch.long)
+        values = residual.new_empty((0,))
+    model = EquationCoverLinear(
+        shape, equations, nz, values, dtype=weight.dtype,
+        residual_dense=dense_fallback,
+    )
     residual_count = int(values.numel())
     equation_parameters = sum(module.coefficient_matrix.numel() for module in model.equations)
     seen_storages: set[tuple[int, int]] = set()
