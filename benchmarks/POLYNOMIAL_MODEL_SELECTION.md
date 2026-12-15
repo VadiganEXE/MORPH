@@ -1,0 +1,1 @@
+CI trigger for stricter higher-degree equation model selection.
