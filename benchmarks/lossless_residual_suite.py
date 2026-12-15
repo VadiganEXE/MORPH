@@ -143,6 +143,7 @@ def run_candidate(name, represented_forward, represented_weight, representation_
 
 
 def main():
+    global OUT, IN_Y, IN_W
     ap = argparse.ArgumentParser()
     ap.add_argument("--blocks", type=int, default=3)
     ap.add_argument("--matrices-per-block", type=int, default=2)
