@@ -1,0 +1,1 @@
+CI trigger for sample-size adjusted equation acceptance.
