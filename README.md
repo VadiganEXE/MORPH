@@ -29,6 +29,9 @@ operator, report = fit_equation_cover(
     moduli=(2, 3, 5),
     max_equations=100,
     target_residual_fraction=0.05,
+    residual_degree=3,           # independent second search over the residual
+    residual_moduli=(2, 3, 5),
+    residual_max_equations=100,
 )
 
 # x: [batch, input_y * input_z]
@@ -54,11 +57,17 @@ coordinates. The equation is evaluated in the source dtype and accepted only
 when it exactly removes at least one residual value. The greedy loop selects
 the equation with the highest exact-value removal per stored coefficient.
 
-The remaining values are stored as sparse coordinate/value pairs when sparse;
-otherwise MORPH keeps a dense residual rather than paying excessive index
-storage. The forward path evaluates equations by grouped input moments and adds
-the residual;
-it does not materialize the original weight tensor.
+After the primary pass, MORPH starts a **fresh second search** over the
+remaining residual. By default this second pass uses degree `degree + 1`;
+`residual_degree`, `residual_moduli`, and `residual_max_equations` configure
+it independently. The two passes can therefore discover different equation
+families. Their polynomial bases are combined into one runtime moment basis,
+so mixed-degree equations execute together.
+
+The final unexplained values are stored as sparse coordinate/value pairs when
+sparse; otherwise MORPH keeps a dense residual rather than paying excessive
+index storage. The forward path evaluates equations by grouped input moments and
+adds the residual; it does not materialize the original weight tensor.
 
 ## First measured equation-cover result
 
