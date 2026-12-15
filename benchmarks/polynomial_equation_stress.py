@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import statistics
 import time
 
 import torch
@@ -36,6 +37,19 @@ def corrupt_sparse(signal, fraction=0.10):
     return result
 
 
+def latency_ms(function, value, repeats=30):
+    with torch.inference_mode():
+        for _ in range(5):
+            function(value)
+        samples = []
+        for _ in range(3):
+            start = time.perf_counter()
+            for _ in range(repeats):
+                function(value)
+            samples.append((time.perf_counter() - start) * 1000.0 / repeats)
+    return statistics.median(samples)
+
+
 def run_case(name, weight, planted_count):
     input_before = weight.clone()
     input_std = float(weight.std())
@@ -54,6 +68,17 @@ def run_case(name, weight, planted_count):
     x = torch.randn(8, weight.shape[1])
     expected = F.linear(x, weight)
     actual = operator(x)
+    latency = {}
+    if report.equation_count:
+        for batch_size in (1, 8, 32):
+            sample = torch.randn(batch_size, weight.shape[1])
+            dense_ms = latency_ms(lambda value: F.linear(value, weight), sample)
+            equation_ms = latency_ms(operator, sample)
+            latency[str(batch_size)] = {
+                "dense_ms": dense_ms,
+                "equation_ms": equation_ms,
+                "speedup": dense_ms / max(equation_ms, 1e-12),
+            }
     return {
         "case": name,
         "shape": list(weight.shape),
@@ -76,6 +101,7 @@ def run_case(name, weight, planted_count):
         "represented_bytes": report.represented_bytes,
         "storage_ratio": report.storage_ratio,
         "fit_seconds": fit_seconds,
+        "latency_ms": latency,
         "max_weight_error": float((reconstructed - weight).abs().max()),
         "residual_max_abs": float((reconstructed - weight).abs().max()),
         "relative_weight_error": float((reconstructed - weight).norm() / weight.norm().clamp_min(1e-12)),
