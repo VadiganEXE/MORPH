@@ -1,0 +1,1 @@
+CI trigger for fused equation evaluator correctness and latency validation.
