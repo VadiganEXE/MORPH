@@ -154,14 +154,16 @@ class EquationCoverLinear(nn.Module):
         input_shape = shape[1:]
         input_coords = _coordinates(input_shape, device=torch.device("cpu"), dtype=dtype)
         out_coords = _coordinates((shape[0],), device=torch.device("cpu"), dtype=dtype)
-        self.register_buffer(
-            "input_features",
-            _design(input_coords, input_powers) if input_powers else torch.empty((self.in_features, 0), dtype=dtype),
+        input_features = (
+            _design(input_coords, input_powers)
+            if input_powers else torch.empty((self.in_features, 0), dtype=dtype)
         )
-        self.register_buffer(
-            "out_basis",
-            _design(out_coords, out_powers) if out_powers else torch.empty((self.out_features, 0), dtype=dtype),
+        out_basis = (
+            _design(out_coords, out_powers)
+            if out_powers else torch.empty((self.out_features, 0), dtype=dtype)
         )
+        self.register_buffer("input_features", input_features)
+
         input_integer = (
             _integer_coordinates(input_shape, device=torch.device("cpu")).to(torch.int32)
             if equation_list else torch.empty((0, len(input_shape)), dtype=torch.int32)
@@ -182,63 +184,85 @@ class EquationCoverLinear(nn.Module):
         if equation_list:
             max_modulus = max(modulus for modulus, _ in families)
             family_input_keys = []
-            family_offsets = {}
             for family_index, (modulus, support_coefficients) in enumerate(families):
                 key = torch.zeros(self.in_features, dtype=torch.int32)
                 for axis, coefficient in enumerate(support_coefficients[1:]):
                     key += coefficient * input_integer[:, axis]
                 key.remainder_(modulus)
-                offset = family_index * max_modulus
-                family_offsets[(modulus, support_coefficients)] = offset
-                family_input_keys.append(key + offset)
+                family_input_keys.append(key + family_index * max_modulus)
             input_keys_flat = torch.cat(family_input_keys)
-
-            output_keys = []
-            family_ids = []
-            for equation in equation_list:
-                family = (equation.modulus, equation.support_coefficients)
-                offset = family_offsets[family]
-                row_key = (
-                    equation.residue
-                    - equation.support_coefficients[0] * out_integer
-                ).remainder(equation.modulus)
-                output_keys.append(row_key + offset)
-                family_ids.append(families.index(family))
 
             coefficient_values = torch.stack([
                 equation.coefficients.to(dtype=dtype)
                 for equation in equation_list
             ]).contiguous()
             powers = equation_list[0].powers
-            term_out_indices = [
-                out_powers.index((power[0],)) for power in powers
-            ]
-            term_in_indices = [
-                input_powers.index(power[1:]) for power in powers
-            ]
-            self.register_buffer("input_keys_flat", input_keys_flat.contiguous())
-            self.register_buffer(
-                "output_keys_flat", torch.stack(output_keys).reshape(-1).contiguous()
+            term_out_indices = torch.tensor(
+                [out_powers.index((power[0],)) for power in powers],
+                dtype=torch.long,
             )
+            term_in_indices = torch.tensor(
+                [input_powers.index(power[1:]) for power in powers],
+                dtype=torch.long,
+            )
+            feature_count = input_features.shape[1]
+            effective = torch.zeros(
+                (len(families), max_modulus, feature_count, shape[0]),
+                dtype=dtype,
+            )
+            key_axis = torch.arange(max_modulus, dtype=torch.int32)
+
+            for family_index, (modulus, support_coefficients) in enumerate(families):
+                coefficients_by_residue = torch.zeros(
+                    (modulus, len(powers)), dtype=dtype
+                )
+                for equation_index, equation in enumerate(equation_list):
+                    if (
+                        equation.modulus == modulus
+                        and equation.support_coefficients == support_coefficients
+                    ):
+                        coefficients_by_residue[equation.residue] = coefficient_values[equation_index]
+
+                row_keys = (
+                    support_coefficients[0] * out_integer
+                ).remainder(modulus)
+                residue_indices = (
+                    row_keys[:, None] + key_axis[None, :modulus]
+                ).remainder(modulus)
+                selected_coefficients = coefficients_by_residue.index_select(
+                    0, residue_indices.reshape(-1).to(torch.long)
+                ).reshape(shape[0], modulus, len(powers))
+                output_terms = out_basis.index_select(1, term_out_indices)
+                contributions = selected_coefficients * output_terms[:, None, :]
+                family_effective = torch.zeros(
+                    (shape[0], modulus, feature_count), dtype=dtype
+                )
+                term_indices = term_in_indices.view(1, 1, -1).expand(
+                    shape[0], modulus, -1
+                )
+                family_effective.scatter_add_(2, term_indices, contributions)
+                effective[family_index, :modulus] = family_effective.permute(1, 2, 0)
+
+            self.register_buffer("input_keys_flat", input_keys_flat.contiguous())
             self.register_buffer("coefficient_values", coefficient_values)
             self.register_buffer(
-                "term_in_indices", torch.tensor(term_in_indices, dtype=torch.long)
-            )
-            self.register_buffer(
-                "term_out_indices", torch.tensor(term_out_indices, dtype=torch.long)
+                "effective_weight",
+                effective.reshape(
+                    len(families) * max_modulus * feature_count, shape[0]
+                ).contiguous(),
             )
             self.moment_bucket_count = len(families) * max_modulus
             self.moment_family_count = len(families)
             self.moment_max_modulus = max_modulus
+            self.moment_feature_count = feature_count
         else:
             self.register_buffer("input_keys_flat", torch.empty((0,), dtype=torch.int32))
-            self.register_buffer("output_keys_flat", torch.empty((0,), dtype=torch.int32))
             self.register_buffer("coefficient_values", torch.empty((0, 0), dtype=dtype))
-            self.register_buffer("term_in_indices", torch.empty((0,), dtype=torch.long))
-            self.register_buffer("term_out_indices", torch.empty((0,), dtype=torch.long))
+            self.register_buffer("effective_weight", torch.empty((0, shape[0]), dtype=dtype))
             self.moment_bucket_count = 0
             self.moment_family_count = 0
             self.moment_max_modulus = 0
+            self.moment_feature_count = input_features.shape[1]
 
         indices = residual_indices.to(dtype=torch.long)
         index_dtype = torch.int32 if math.prod(shape) <= 2**31 - 1 else torch.int64
@@ -265,37 +289,25 @@ class EquationCoverLinear(nn.Module):
         work_dtype = torch.float32 if flat.dtype in (torch.float16, torch.bfloat16) else flat.dtype
         work = flat.to(dtype=work_dtype)
         out = work.new_zeros((work.shape[0], self.out_features))
-        if self.coefficient_values.numel():
+        if self.effective_weight.numel():
             batch = work.shape[0]
             input_features = self.input_features.to(dtype=work_dtype)
             weighted_features = work.unsqueeze(-1) * input_features.unsqueeze(0)
-            family_count = self.moment_family_count
-            input_count = self.in_features
-            feature_count = input_features.shape[1]
             sources = weighted_features.unsqueeze(1).expand(
-                batch, family_count, input_count, feature_count
-            ).reshape(batch, family_count * input_count, feature_count)
+                batch, self.moment_family_count, self.in_features,
+                self.moment_feature_count,
+            ).reshape(
+                batch, self.moment_family_count * self.in_features,
+                self.moment_feature_count,
+            )
             scatter_indices = self.input_keys_flat.view(1, -1, 1).expand(
-                batch, -1, feature_count
+                batch, -1, self.moment_feature_count
             )
             moments = work.new_zeros((
-                batch, self.moment_bucket_count, feature_count
+                batch, self.moment_bucket_count, self.moment_feature_count
             ))
             moments.scatter_add_(1, scatter_indices, sources)
-            selected = moments.index_select(
-                1, self.output_keys_flat
-            ).reshape(
-                batch, len(self.equations), self.out_features, feature_count
-            )
-            term_selected = selected.index_select(-1, self.term_in_indices)
-            output_basis = self.out_basis.to(dtype=work_dtype).index_select(
-                1, self.term_out_indices
-            )
-            out = out + (
-                term_selected
-                * self.coefficient_values.to(dtype=work_dtype).unsqueeze(0).unsqueeze(2)
-                * output_basis.unsqueeze(0).unsqueeze(0)
-            ).sum(dim=-1).sum(dim=1)
+            out = out + moments.reshape(batch, -1) @ self.effective_weight.to(dtype=work_dtype)
         if self.residual_dense.numel():
             out = out + F.linear(work, self.residual_dense.reshape(self.out_features, self.in_features).to(dtype=work_dtype))
         elif self.residual_values.numel():
