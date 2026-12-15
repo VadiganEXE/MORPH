@@ -74,7 +74,7 @@ def make_weight(kind: str, seed: int) -> torch.Tensor:
         rank = 8
         left = _normal((OUT, rank), g)
         right = _normal((rank, IN_Y * IN_W), g)
-        low_rank = (left @ right).reshape(shape) / math.sqrt(rank * IN_Y * IN_W)
+        low_rank = (left @ right).reshape(shape) / math.sqrt(rank)
         noise = _normal(shape, g) * 0.003
         w = low_rank * 0.02 + noise
     elif kind in ("separable_polynomial", "separable_plus_noise"):
