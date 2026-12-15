@@ -49,7 +49,7 @@ def run_case(name, weight, planted_equations, max_equations=64):
         moduli=(16,),
         max_equations=max_equations,
         target_residual_fraction=0.0,
-        min_candidate_r2=0.0005,
+        min_candidate_r2=0.001,
     )
     fit_wall_seconds = time.perf_counter() - start
     reconstructed = operator.dense_weight()
