@@ -342,9 +342,16 @@ def _candidate_equations(
     candidates: list[tuple[Equation, Tensor, float, float, int]] = []
     scored = 0
     flat_index = torch.arange(residual.numel(), device=device, dtype=torch.long)
-    # Deterministic coordinate holdout: fit candidate parameters on one half,
-    # score the equation on unseen coordinates, then refit on all support.
-    train_parity = flat_index.remainder(2) == 0
+    # Hash-split coordinates instead of using flat-index parity. A simple
+    # parity split aliases with modular supports such as (row + column) % 16
+    # and can make the held-out half have a different distribution.
+    split_hash = flat_index.clone()
+    split_hash = split_hash ^ (split_hash >> 16)
+    split_hash = split_hash * 0x45D9F3B
+    split_hash = split_hash ^ (split_hash >> 16)
+    split_hash = split_hash * 0x45D9F3B
+    split_hash = split_hash ^ (split_hash >> 16)
+    train_parity = (split_hash & 1) == 0
     for modulus in moduli:
         for support_coefficients in patterns[modulus]:
             keys = torch.zeros_like(flat_index)
