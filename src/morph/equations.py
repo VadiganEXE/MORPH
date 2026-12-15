@@ -194,7 +194,9 @@ class EquationCoverLinear(nn.Module):
             raise ValueError(f"expected {self.in_features} input features, got {x.shape[-1]}")
         original_shape = x.shape[:-1]
         flat = x.reshape(-1, self.in_features)
-        out = flat.new_zeros((flat.shape[0], self.out_features))
+        work_dtype = torch.float32 if flat.dtype in (torch.float16, torch.bfloat16) else flat.dtype
+        work = flat.to(dtype=work_dtype)
+        out = work.new_zeros((work.shape[0], self.out_features))
         groups: dict[tuple[int, tuple[int, ...]], list[_Equation]] = {}
         for equation in self.equations:
             key = (equation.modulus, equation.support_coefficients)
@@ -204,11 +206,11 @@ class EquationCoverLinear(nn.Module):
             for axis, coefficient in enumerate(support_coefficients[1:]):
                 input_key += coefficient * self.input_integer[:, axis]
             input_key.remainder_(modulus)
-            moments = flat.new_zeros((flat.shape[0], modulus, self.input_features.shape[1]))
-            weighted_features = flat.unsqueeze(-1) * self.input_features.to(dtype=flat.dtype).unsqueeze(0)
+            moments = work.new_zeros((work.shape[0], modulus, self.input_features.shape[1]))
+            weighted_features = work.unsqueeze(-1) * self.input_features.to(dtype=work_dtype).unsqueeze(0)
             moments.index_add_(1, input_key, weighted_features)
 
-            output_basis = self.out_basis.to(dtype=flat.dtype)
+            output_basis = self.out_basis.to(dtype=work_dtype)
             for equation in group:
                 output_key = (
                     equation.residue - support_coefficients[0] * self.out_integer
@@ -216,15 +218,15 @@ class EquationCoverLinear(nn.Module):
                 selected = moments.index_select(1, output_key)
                 out = out + torch.einsum(
                     "bom,am,oa->bo", selected,
-                    equation.coefficient_matrix.to(dtype=flat.dtype),
+                    equation.coefficient_matrix.to(dtype=work_dtype),
                     output_basis,
                 )
         if self.residual_dense.numel():
-            out = out + F.linear(flat, self.residual_dense.reshape(self.out_features, self.in_features).to(dtype=flat.dtype))
+            out = out + F.linear(work, self.residual_dense.reshape(self.out_features, self.in_features).to(dtype=work_dtype))
         elif self.residual_values.numel():
-            contributions = flat.index_select(1, self.residual_in) * self.residual_values.to(dtype=flat.dtype)
+            contributions = work.index_select(1, self.residual_in) * self.residual_values.to(dtype=work_dtype)
             out.index_add_(1, self.residual_out, contributions)
-        return out.reshape(*original_shape, self.out_features)
+        return out.to(dtype=flat.dtype).reshape(*original_shape, self.out_features)
 
     def dense_weight(self) -> Tensor:
         """Validation-only reconstruction; never called by forward."""
