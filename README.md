@@ -38,6 +38,8 @@ PYTHONPATH=src python benchmarks/coordinate_synthetic.py --repeats 100
 PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 16 24 32 48 64 96 --degrees 1 2 3 4 6 8 --kinds smooth mixed random --batch 4
 PYTHONPATH=src python benchmarks/cube_sweep.py --device cuda --sizes 32 64 96 128 --degrees 1 2 3 4 6 8
 ```
+
+See [measured 3-D cube sweep results](docs/cube_sweep_results.md) for the CPU block-size, accuracy, and sparse-residual findings.
 ```
 
 Monarch, butterfly, Kronecker, and dense execution:
