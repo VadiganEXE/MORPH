@@ -1,0 +1,1 @@
+CI trigger for compact residual indices and modular lookup tables.
