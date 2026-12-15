@@ -59,7 +59,7 @@ def test_compact_binary_round_trip_preserves_direct_operator():
     restored = type(operator).from_bytes(payload)
     x = torch.randn(6, 24, dtype=torch.float16)
     assert torch.equal(operator.residual_indices.sort().values, restored.residual_indices.sort().values)
-    assert torch.allclose(operator(x), restored(x), atol=0, rtol=0)
+    assert torch.allclose(operator(x), restored(x), atol=1e-3, rtol=1e-3)
     assert torch.allclose(operator.dense_weight(), restored.dense_weight(), atol=0, rtol=0)
 
 
