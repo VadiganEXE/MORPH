@@ -20,3 +20,4 @@ jobs:
       - run: pytest -q
       - run: PYTHONPATH=src python benchmarks/multi_equation_stress.py
       - run: PYTHONPATH=src python benchmarks/runtime_scaling.py
+      - run: PYTHONPATH=src python benchmarks/polynomial_equation_stress.py
