@@ -84,6 +84,11 @@ class EquationCoverReport:
     represented_fraction: float
     candidate_count: int
     fit_seconds: float
+    original_bytes: int
+    runtime_buffer_bytes: int
+    equation_metadata_bytes: int
+    represented_bytes: int
+    storage_ratio: float
 
 
 class _Equation(nn.Module):
@@ -165,8 +170,12 @@ class EquationCoverLinear(nn.Module):
             "out_basis",
             _design(out_coords, out_powers) if out_powers else torch.empty((self.out_features, 0), dtype=dtype),
         )
-        self.register_buffer("input_integer", _integer_coordinates(input_shape, device=torch.device("cpu")))
-        self.register_buffer("out_integer", torch.arange(shape[0], dtype=torch.long))
+        if equation_list:
+            self.register_buffer("input_integer", _integer_coordinates(input_shape, device=torch.device("cpu")))
+            self.register_buffer("out_integer", torch.arange(shape[0], dtype=torch.long))
+        else:
+            self.register_buffer("input_integer", torch.empty((0, len(input_shape)), dtype=torch.long))
+            self.register_buffer("out_integer", torch.empty((0,), dtype=torch.long))
         self.equations = nn.ModuleList([
             _Equation(shape, e, input_powers, out_powers, dtype) for e in equation_list
         ])
@@ -278,6 +287,7 @@ def _candidate_equations(
                 count = int(mask.sum())
                 if count < len(powers):
                     continue
+                scored += 1
                 design = _design(coords[mask], powers)
                 target = flat_residual[mask]
                 try:
@@ -297,7 +307,6 @@ def _candidate_equations(
                 if removed == 0:
                     continue
                 candidates.append((equation, dense, removed))
-                scored += 1
     return candidates, scored
 
 
@@ -359,7 +368,24 @@ def fit_equation_cover(
     values = residual[tuple(nz.T)] if nz.numel() else residual.new_empty((0,))
     model = EquationCoverLinear(shape, equations, nz, values, dtype=weight.dtype)
     residual_count = int(values.numel())
-    equation_parameters = sum(e.coefficients.numel() + len(e.support_coefficients) + 2 for e in equations)
+    equation_parameters = sum(module.coefficient_matrix.numel() for module in model.equations)
+    seen_storages: set[tuple[int, int]] = set()
+    runtime_buffer_bytes = 0
+    for tensor in model.buffers():
+        storage = tensor.untyped_storage()
+        key = (storage.data_ptr(), storage.nbytes())
+        if key not in seen_storages:
+            seen_storages.add(key)
+            runtime_buffer_bytes += storage.nbytes()
+    equation_metadata_bytes = sum(
+        8 * (
+            len(e.support_coefficients) + 2
+            + sum(len(power) for power in e.powers)
+        )
+        for e in equations
+    )
+    original_bytes = weight.numel() * weight.element_size()
+    represented_bytes = runtime_buffer_bytes + equation_metadata_bytes
     report = EquationCoverReport(
         original_values=weight.numel(),
         equation_count=len(equations),
@@ -369,5 +395,10 @@ def fit_equation_cover(
         represented_fraction=1.0 - residual_count / max(weight.numel(), 1),
         candidate_count=candidate_count,
         fit_seconds=time.perf_counter() - started,
+        original_bytes=original_bytes,
+        runtime_buffer_bytes=runtime_buffer_bytes,
+        equation_metadata_bytes=equation_metadata_bytes,
+        represented_bytes=represented_bytes,
+        storage_ratio=original_bytes / max(represented_bytes, 1),
     )
     return model.to(device=weight.device, dtype=weight.dtype), report
