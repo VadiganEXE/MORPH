@@ -52,32 +52,38 @@ class SequentialEquationLinear(nn.Module):
 
     def __init__(self, stages: list[nn.Module], residual: Tensor, bias: Tensor | None = None):
         super().__init__()
-        self.stages = nn.ModuleList(stages)
-        self.register_buffer("residual", residual.detach().contiguous())
-        self.register_buffer("bias", None if bias is None else bias.detach().contiguous())
+        # Keep FP64 for offline fitting only. Runtime factors and accumulation
+        # use FP32; a zero residual becomes None and is never scanned in forward.
+        self.stages = nn.ModuleList([stage.to(dtype=torch.float32) for stage in stages])
+        residual = residual.detach().contiguous()
+        has_residual = bool(torch.count_nonzero(residual).item())
+        self.register_buffer("residual", residual if has_residual else None)
+        self.register_buffer("bias", None if bias is None else bias.detach().to(dtype=torch.float32).contiguous())
         self.in_features = residual.shape[1]
         self.out_features = residual.shape[0]
 
     def forward(self, x: Tensor) -> Tensor:
         if x.shape[-1] != self.in_features:
             raise ValueError(f"expected last dimension {self.in_features}, got {x.shape[-1]}")
-        # Stage factors are float64 to preserve the residual chain. Accumulate in
-        # float64, then return the caller's dtype. Residual execution is dense.
-        work = x.to(dtype=torch.float64)
-        out = torch.zeros((*x.shape[:-1], self.out_features), device=x.device, dtype=torch.float64)
+        work = x.to(dtype=torch.float32)
+        out = torch.zeros((*x.shape[:-1], self.out_features), device=x.device, dtype=torch.float32)
         for stage in self.stages:
-            out = out + stage(work)
-        if self.residual.numel() and torch.count_nonzero(self.residual).item():
-            out = out + F.linear(work, self.residual.to(dtype=torch.float64))
+            out.add_(stage(work))
+        if self.residual is not None:
+            residual_input = x.to(dtype=self.residual.dtype)
+            residual_output = F.linear(residual_input, self.residual)
+            out.add_(residual_output.to(dtype=torch.float32))
         if self.bias is not None:
-            out = out + self.bias
+            out.add_(self.bias)
         return out.to(dtype=x.dtype)
 
     def represented_weight(self) -> Tensor:
-        result = torch.zeros_like(self.residual, dtype=torch.float64)
+        result = torch.zeros((self.out_features, self.in_features), dtype=torch.float64, device="cpu")
         for stage in self.stages:
-            result = result + stage.dense_weight().to(device=result.device, dtype=torch.float64)
-        return result + self.residual.to(dtype=torch.float64)
+            result = result + stage.dense_weight().to(device="cpu", dtype=torch.float64)
+        if self.residual is not None:
+            result = result + self.residual.to(device="cpu", dtype=torch.float64)
+        return result
 
 
 def _factor_pairs(n: int) -> list[tuple[int, int]]:
@@ -190,7 +196,7 @@ def decompose_sequential(
     model = SequentialEquationLinear(stages, final_residual, bias=bias)
     reconstructed = model.represented_weight()
     error = float(torch.linalg.vector_norm(target - reconstructed) / initial_norm)
-    residual_parameters = final_residual.numel() if keep_dense_residual else 0
+    residual_parameters = final_residual.numel() if model.residual is not None else 0
     original_parameters = weight.numel() + (bias.numel() if bias is not None else 0)
     report = SequentialReport(
         original_parameters=original_parameters,
@@ -201,7 +207,7 @@ def decompose_sequential(
         stages=tuple(reports),
         fit_seconds=time.perf_counter() - started,
     )
-    # Preserve requested storage dtype only for the final residual. The model
-    # converts it to float64 for execution; error is measured before this cast.
-    model.residual = model.residual.to(dtype=original_dtype)
+    # Preserve compact storage dtype for the residual GEMM.
+    if model.residual is not None:
+        model.residual = model.residual.to(dtype=original_dtype)
     return model, report
