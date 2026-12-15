@@ -211,16 +211,22 @@ class EquationCoverLinear(nn.Module):
             moments.index_add_(1, input_key, weighted_features)
 
             output_basis = self.out_basis.to(dtype=work_dtype)
-            for equation in group:
-                output_key = (
-                    equation.residue - support_coefficients[0] * self.out_integer
-                ).remainder(modulus)
-                selected = moments.index_select(1, output_key)
-                out = out + torch.einsum(
-                    "bom,am,oa->bo", selected,
-                    equation.coefficient_matrix.to(dtype=work_dtype),
-                    output_basis,
-                )
+            # Batch all residues sharing the same support equation. The old
+            # per-equation loop launched one contraction per residue and made
+            # dozens of equations dramatically slower than dense GEMV/GEMM.
+            output_keys = torch.stack([
+                (equation.residue - support_coefficients[0] * self.out_integer).remainder(modulus)
+                for equation in group
+            ])
+            selected = moments[:, output_keys, :]
+            coefficient_stack = torch.stack([
+                equation.coefficient_matrix.to(dtype=work_dtype)
+                for equation in group
+            ])
+            out = out + torch.einsum(
+                "beom,eam,oa->bo", selected,
+                coefficient_stack, output_basis,
+            )
         if self.residual_dense.numel():
             out = out + F.linear(work, self.residual_dense.reshape(self.out_features, self.in_features).to(dtype=work_dtype))
         elif self.residual_values.numel():
