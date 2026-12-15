@@ -1,5 +1,7 @@
 """Lossless-residual comparison of MORPH representations on identical 100 MB blocks.
 
+# FP16 residual path: candidate data is retained only when exact reconstruction verifies.
+
 Every candidate is evaluated as represented_part + exact_dense_residual.
 No residual thresholding or discarded values are permitted. Synthetic only.
 """
