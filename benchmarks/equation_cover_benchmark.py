@@ -21,20 +21,25 @@ def timed(fn, repeats: int) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--size", type=int, default=32)
+    parser.add_argument("--size", type=int, default=16)
+    parser.add_argument("--out", type=int)
+    parser.add_argument("--in-y", type=int)
+    parser.add_argument("--in-z", type=int)
     parser.add_argument("--repeats", type=int, default=20)
     args = parser.parse_args()
-    n = args.size
+    out = args.out or args.size
+    in_y = args.in_y or args.size
+    in_z = args.in_z or args.size
     i, j, k = torch.meshgrid(
-        torch.arange(n), torch.arange(n), torch.arange(n), indexing="ij"
+        torch.arange(out), torch.arange(in_y), torch.arange(in_z), indexing="ij"
     )
     weight = torch.where((i + j + k) % 2 == 0, 3.0, 5.0).float()
     operator, report = fit_equation_cover(
         weight, degree=0, moduli=(2,), max_equations=4,
         target_residual_fraction=0.0,
     )
-    x = torch.randn(1, n * n)
-    dense = weight.reshape(n, n * n)
+    x = torch.randn(1, in_y * in_z)
+    dense = weight.reshape(out, in_y * in_z)
     dense_ms = timed(lambda: F.linear(x, dense), args.repeats)
     equation_ms = timed(lambda: operator(x), args.repeats)
     result = {
