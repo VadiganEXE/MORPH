@@ -50,18 +50,18 @@ def run_one(weight: torch.Tensor, x: torch.Tensor, rank: int,
             residual_fraction: float, repeats: int):
     out_features, in_features = weight.shape
     # Fit in FP32, then quantize the actual stored factors before residual creation.
-    u, s, vh = torch.svd_lowrank(weight.float(), q=rank, niter=4)
+    u, s, v = torch.svd_lowrank(weight.float(), q=rank, niter=4)
     u = u.to(torch.float16).contiguous()
     s = s.to(torch.float16).contiguous()
-    vh = vh.to(torch.float16).contiguous()
-    approx = (u.float() * s.float().unsqueeze(0)) @ vh.float()
+    v = v.to(torch.float16).contiguous()
+    approx = (u.float() * s.float().unsqueeze(0)) @ v.float().T
     residual_dense = weight.float() - approx
     residual, residual_bytes, residual_count = csr_topk_residual(
         residual_dense, residual_fraction
     )
 
     def lowrank(inp):
-        return ((inp.float() @ vh.float().T) * s.float()) @ u.float().T
+        return ((inp.float() @ v.float()) * s.float()) @ u.float().T
 
     def correction(inp):
         return torch.sparse.mm(residual.float(), inp.float().T).T
@@ -79,7 +79,7 @@ def run_one(weight: torch.Tensor, x: torch.Tensor, rank: int,
     lowrank_ms = timed(lambda: lowrank(x), repeats)
     sparse_ms = timed(lambda: correction(x), repeats)
     hybrid_ms = timed(lambda: hybrid(x), repeats)
-    factor_bytes = (u.numel() + s.numel() + vh.numel()) * 2
+    factor_bytes = (u.numel() + s.numel() + v.numel()) * 2
     original_bytes = weight.numel() * 2
     total_bytes = factor_bytes + residual_bytes
     return {
