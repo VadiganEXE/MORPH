@@ -450,7 +450,7 @@ def fit_equation_cover(
             candidate for candidate in candidates
             if candidate[3] >= max(
                 min_candidate_r2,
-                3.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
+                8.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
             )
         ]
         if not useful:
