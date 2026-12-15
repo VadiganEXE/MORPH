@@ -6,6 +6,13 @@ from .coordinate import (
     decompose_equation_table,
     decompose_equation_cube,
 )
+from .structured import (
+    StructuredReport,
+    MonarchLinear,
+    ButterflyLinear,
+    decompose_monarch,
+    decompose_butterfly,
+)
 
 __all__ = [
     "KroneckerLinear",
@@ -16,4 +23,9 @@ __all__ = [
     "EquationCubeLinear",
     "decompose_equation_table",
     "decompose_equation_cube",
+    "StructuredReport",
+    "MonarchLinear",
+    "ButterflyLinear",
+    "decompose_monarch",
+    "decompose_butterfly",
 ]
