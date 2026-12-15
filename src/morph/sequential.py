@@ -81,13 +81,9 @@ class SequentialEquationLinear(nn.Module):
 
 
 def _factor_pairs(n: int) -> list[tuple[int, int]]:
-    pairs = []
-    for a in range(2, n + 1):
-        if n % a == 0:
-            b = n // a
-            if a <= b:
-                pairs.append((a, b))
-    return pairs
+    # Factor order matters: (a, b) and (b, a) induce different Kronecker
+    # rearrangements even though both products equal n.
+    return [(a, n // a) for a in range(2, n + 1) if n % a == 0]
 
 
 def _candidate_fits(weight: Tensor, max_degree: int, max_kron_terms: int):
