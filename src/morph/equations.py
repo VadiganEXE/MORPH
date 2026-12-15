@@ -320,7 +320,10 @@ def _candidate_equations(
                 target = flat_residual[mask]
                 try:
                     if degree == 0:
-                        coefficients = target.to(dtype=torch.float64).mean().reshape(1)
+                        # Median is robust to sparse random corruptions/outliers;
+                        # mean would smear them across every coordinate in the
+                        # support and turn a sparse residual into a dense one.
+                        coefficients = target.to(dtype=torch.float64).median().reshape(1)
                     else:
                         design = _design(coords[mask], powers)
                         coefficients = torch.linalg.lstsq(
@@ -359,6 +362,7 @@ def fit_equation_cover(
     max_equations: int = 100,
     target_residual_fraction: float = 0.05,
     min_candidate_r2: float = 0.10,
+    residual_zero_tolerance: float | None = None,
 ) -> tuple[EquationCoverLinear, EquationCoverReport]:
     """Greedily cover exact representable coordinate patterns, leaving a sparse residual.
 
@@ -378,12 +382,16 @@ def fit_equation_cover(
         raise ValueError("target_residual_fraction must be between zero and one")
     if not 0.0 <= min_candidate_r2 <= 1.0:
         raise ValueError("min_candidate_r2 must be between zero and one")
+    if residual_zero_tolerance is not None and residual_zero_tolerance < 0.0:
+        raise ValueError("residual_zero_tolerance must be non-negative")
     if not moduli or any(p < 2 for p in moduli):
         raise ValueError("moduli must contain integers >= 2")
 
     started = time.perf_counter()
     original = weight.detach().to(device="cpu").contiguous()
     residual = original.clone()
+    if residual_zero_tolerance is None:
+        residual_zero_tolerance = 2.0 * torch.finfo(original.dtype).eps * float(original.abs().max())
     shape = tuple(original.shape)
     patterns = {p: _patterns(weight.ndim, p) for p in moduli}
     equations: list[Equation] = []
@@ -412,6 +420,10 @@ def fit_equation_cover(
         if float(next_residual.square().sum()) >= float(residual.square().sum()):
             break
         equations.append(equation)
+        # Remove only floating-point cancellation noise introduced by
+        # subtracting fitted coefficients. Real residuals above this
+        # scale-relative threshold remain untouched and are stored verbatim.
+        next_residual.masked_fill_(next_residual.abs() <= residual_zero_tolerance, 0)
         residual = next_residual
 
     nz = torch.nonzero(residual, as_tuple=False)
