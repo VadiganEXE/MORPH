@@ -118,7 +118,7 @@ def main() -> None:
                 "fp16_bytes": weight.numel() * 2,
                 "e2m1_symbol_entropy_bits_per_weight": code_entropy,
                 "e8m0_scale_entropy_bits_per_scale": scale_entropy,
-                "combined_entropy_lower_bound_bits_per_weight": code_entropy + scale_entropy / 32.0,
+                "independent_symbol_entropy_estimate_bits_per_weight": code_entropy + scale_entropy / 32.0,
                 "zlib_lossless_bytes": zlib_bytes,
                 "zlib_lossless_ratio_vs_native": native_bytes / max(zlib_bytes, 1),
                 "ranks": [],
@@ -185,6 +185,11 @@ def main() -> None:
     for matrix in output["matrices"]:
         report_lines.extend([
             f"## Layer {matrix['layer']} / {matrix['projection']} — {matrix['shape']}",
+            "",
+            f"Native={matrix['native_mxfp4_bytes'] / 1e6:.3f} MB; "
+            f"E2M1 entropy={matrix['e2m1_symbol_entropy_bits_per_weight']:.3f} bits/value; "
+            f"E8M0 entropy={matrix['e8m0_scale_entropy_bits_per_scale']:.3f} bits/scale; "
+            f"zlib={matrix['zlib_lossless_bytes'] / 1e6:.3f} MB.",
             "",
             "| Rank | Serialized MB | vs native MXFP4 | Weight rel. error | Activation rel. error | Batch-1 speedup | Batch-16 speedup | Batch-64 speedup |",
             "|---:|---:|---:|---:|---:|---:|---:|---:|",
