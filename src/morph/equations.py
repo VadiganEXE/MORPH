@@ -327,6 +327,14 @@ def _equation_dense(
     return dense.reshape(shape)
 
 
+def _robust_location(values: Tensor, trim_fraction: float = 0.10) -> Tensor:
+    ordered = values.sort().values
+    trim = min(int(ordered.numel() * trim_fraction), max((ordered.numel() - 1) // 2, 0))
+    if trim:
+        ordered = ordered[trim:-trim]
+    return ordered.mean()
+
+
 def _candidate_equations(
     residual: Tensor,
     *,
@@ -367,9 +375,9 @@ def _candidate_equations(
                 target_all = flat_residual[mask].to(torch.float64)
                 try:
                     if degree == 0:
-                        coefficients_train = target_train.median().reshape(1)
+                        coefficients_train = _robust_location(target_train).reshape(1)
                         prediction_validation = coefficients_train.expand_as(target_validation)
-                        coefficients_full = target_all.median().reshape(1)
+                        coefficients_full = _robust_location(target_all).reshape(1)
                     else:
                         design_train = _design(coords[train_mask], powers)
                         coefficients_train = torch.linalg.lstsq(
@@ -409,7 +417,7 @@ def fit_equation_cover(
     moduli: tuple[int, ...] = (2, 3, 5),
     max_equations: int = 100,
     target_residual_fraction: float = 0.05,
-    min_candidate_r2: float = 0.0005,
+    min_candidate_r2: float = 0.001,
     min_family_equations: int | None = None,
     residual_zero_tolerance: float | None = None,
 ) -> tuple[EquationCoverLinear, EquationCoverReport]:
@@ -448,7 +456,6 @@ def fit_equation_cover(
     equations: list[Equation] = []
     candidate_count = 0
     active_families: set[tuple[int, tuple[int, ...]]] = set()
-    selected_support_residues: set[tuple[int, tuple[int, ...], int]] = set()
     target_nnz = math.floor(original.numel() * target_residual_fraction)
 
     for _ in range(max_equations):
@@ -463,11 +470,9 @@ def fit_equation_cover(
         # Maximize exactly eliminated values per stored scalar coefficient.
         useful = [
             candidate for candidate in candidates
-            if (candidate[0].modulus, candidate[0].support_coefficients, candidate[0].residue)
-            not in selected_support_residues
-            and candidate[3] >= max(
+            if candidate[3] >= max(
                 min_candidate_r2,
-                0.5 * candidate[0].coefficients.numel() / max(candidate[4], 1),
+                1.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
             )
         ]
         if not useful:
@@ -497,7 +502,6 @@ def fit_equation_cover(
             key=lambda item: item[2] / max(item[0].coefficients.numel(), 1),
         )
         active_families.add((equation.modulus, equation.support_coefficients))
-        selected_support_residues.add((equation.modulus, equation.support_coefficients, equation.residue))
         next_residual = residual - dense
         if float(next_residual.square().sum()) >= float(residual.square().sum()):
             break
