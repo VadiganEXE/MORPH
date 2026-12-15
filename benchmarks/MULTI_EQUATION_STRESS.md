@@ -1,0 +1,1 @@
+This benchmark is executed by the equation-cover CI workflow. It creates a 32-component modular-polynomial mixture with 5% Gaussian contamination and compares discovery against a fully random Gaussian control. Residual values are retained unchanged.
