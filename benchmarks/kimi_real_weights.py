@@ -152,6 +152,33 @@ def main() -> None:
             }), flush=True)
 
     Path("kimi_real_weight_results.json").write_text(json.dumps(output, indent=2))
+    report_lines = [
+        "# MORPH — ten real Kimi K3.1 expert matrices",
+        "",
+        "Source: expert index 0; decoded original MXFP4 E2M1 + E8M0 scales.",
+        "Residual budget: retain largest 5% of post-factorization residual entries in FP32.",
+        "",
+    ]
+    for matrix in output["matrices"]:
+        report_lines.extend([
+            f"## Layer {matrix['layer']} / {matrix['projection']} — {matrix['shape']}",
+            "",
+            "| Rank | Serialized MB | vs native MXFP4 | Weight rel. error | Activation rel. error | Batch-1 speedup | Batch-16 speedup | Batch-64 speedup |",
+            "|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for row in matrix["ranks"]:
+            latency = row.get("latency_ms", {})
+            speedups = [latency.get(str(batch), {}).get("speedup") for batch in (1, 16, 64)]
+            cells = [
+                str(row["rank"]),
+                f"{row['encoded_bytes'] / 1e6:.3f}",
+                f"{row['storage_ratio_vs_native_mxfp4']:.3f}x",
+                f"{row['relative_weight_error']:.6f}",
+                f"{row['relative_activation_output_error']:.6f}",
+            ] + [f"{value:.3f}x" if value is not None else "—" for value in speedups]
+            report_lines.append("| " + " | ".join(cells) + " |")
+        report_lines.append("")
+    Path("kimi_real_weight_results.md").write_text("\n".join(report_lines))
     print(json.dumps({
         "result_file": "kimi_real_weight_results.json",
         "matrices_tested": len(output["matrices"]),
