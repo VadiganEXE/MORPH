@@ -121,7 +121,7 @@ def main() -> None:
                     hybrid_error = float((hybrid_output-reference).norm() / reference.norm().clamp_min(1e-30))
                     row[f"sparse_residual_{fraction:g}"] = {
                         "nnz": int(sparse._nnz()),
-                        "stored_values": int(report.representation_parameters + sparse._nnz()*2),
+                        "stored_values": int(report.representation_parameters + sparse._nnz()*3),
                         "latency_ms": hybrid_ms,
                         "speedup": dense_ms / hybrid_ms,
                         "relative_output_error": hybrid_error,
