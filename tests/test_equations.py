@@ -38,7 +38,8 @@ def test_unexplained_random_matrix_values_remain_in_sparse_residual():
         target_residual_fraction=0.0,
     )
 
-    assert report.residual_values > 0
+    assert report.residual_values == weight.numel()
+    assert operator.residual_dense.numel() == weight.numel()
     assert torch.equal(operator.dense_weight(), weight)
     x = torch.randn(4, 16)
     assert torch.allclose(operator(x), F.linear(x, weight), atol=1e-6, rtol=1e-6)
