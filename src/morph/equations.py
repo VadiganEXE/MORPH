@@ -162,7 +162,7 @@ class EquationCoverLinear(nn.Module):
             _design(input_coords, input_powers) if input_powers else torch.empty((self.in_features, 0), dtype=dtype),
         )
         self.register_buffer(
-            "out_features",
+            "out_basis",
             _design(out_coords, out_powers) if out_powers else torch.empty((self.out_features, 0), dtype=dtype),
         )
         self.register_buffer("input_integer", _integer_coordinates(input_shape, device=torch.device("cpu")))
@@ -190,21 +190,13 @@ class EquationCoverLinear(nn.Module):
         out = flat.new_zeros((flat.shape[0], self.out_features))
         for equation in self.equations:
             out = out + equation(
-                flat, self.input_features, self.out_features_basis,
+                flat, self.input_features, self.out_basis,
                 self.input_integer, self.out_integer,
             )
         if self.residual_values.numel():
             contributions = flat.index_select(1, self.residual_in) * self.residual_values.to(dtype=flat.dtype)
             out.index_add_(1, self.residual_out, contributions)
         return out.reshape(*original_shape, self.out_features)
-
-    @property
-    def out_features_basis(self) -> Tensor:
-        return self.out_features_basis_buffer
-
-    @property
-    def out_features_basis_buffer(self) -> Tensor:
-        return self.out_features
 
     def dense_weight(self) -> Tensor:
         """Validation-only reconstruction; never called by forward."""
