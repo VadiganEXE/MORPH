@@ -330,10 +330,18 @@ def _candidate_equations(
                     shape, modulus, support_coefficients, residue, powers,
                     equation.coefficients, device=device, dtype=residual.dtype,
                 )
-                removed = int(((flat_residual == dense.reshape(-1)) & (dense.reshape(-1) != 0)).sum())
-                if removed == 0:
+                # Score the fitted equation by the fraction of local residual
+                # energy it explains. This deliberately permits noisy values:
+                # the equation explains the structured component and the
+                # remaining noise stays in the residual.
+                prediction = dense.reshape(-1)[mask]
+                before_sse = torch.sum(target.to(torch.float64).square())
+                after_sse = torch.sum((target.to(torch.float64) - prediction.to(torch.float64)).square())
+                reduction = float((before_sse - after_sse).clamp_min(0.0))
+                r2 = reduction / max(float(before_sse), 1e-30)
+                if reduction <= 0.0:
                     continue
-                candidates.append((equation, dense, removed))
+                candidates.append((equation, dense, reduction, r2))
     return candidates, scored
 
 
@@ -344,13 +352,17 @@ def fit_equation_cover(
     moduli: tuple[int, ...] = (2, 3, 5),
     max_equations: int = 100,
     target_residual_fraction: float = 0.05,
+    min_candidate_r2: float = 0.10,
 ) -> tuple[EquationCoverLinear, EquationCoverReport]:
     """Greedily cover exact representable coordinate patterns, leaving a sparse residual.
 
     Candidate equations are multivariate polynomials restricted to modular
-    hyperplanes. This creates scattered, non-contiguous support sets. The
-    candidate is accepted only when its source-dtype evaluation exactly removes
-    at least one residual value. Unexplained values are retained verbatim.
+    hyperplanes. Each candidate is least-squares fitted to the current residual
+    on its support. The best useful contribution is subtracted, then discovery
+    repeats on the updated residual. Supports may overlap: equations are
+    additive contributions, not coordinate replacement rules. The final
+    residual contains the original values minus all equation contributions.
+    A local R-squared threshold rejects weak fits to random noise.
     """
     if weight.ndim not in (2, 3) or not weight.is_floating_point():
         raise ValueError("weight must be a floating-point matrix or 3-D cube")
@@ -358,6 +370,8 @@ def fit_equation_cover(
         raise ValueError("degree must be non-negative and max_equations positive")
     if not 0.0 <= target_residual_fraction <= 1.0:
         raise ValueError("target_residual_fraction must be between zero and one")
+    if not 0.0 <= min_candidate_r2 <= 1.0:
+        raise ValueError("min_candidate_r2 must be between zero and one")
     if not moduli or any(p < 2 for p in moduli):
         raise ValueError("moduli must contain integers >= 2")
 
@@ -380,13 +394,16 @@ def fit_equation_cover(
         if not candidates:
             break
         # Maximize exactly eliminated values per stored scalar coefficient.
-        best = max(
-            candidates,
-            key=lambda item: item[2] / max(item[0].coefficients.numel() + 4, 1),
+        useful = [candidate for candidate in candidates if candidate[3] >= min_candidate_r2]
+        if not useful:
+            break
+        # Prefer the largest reduction in residual energy per fitted parameter.
+        equation, dense, reduction, r2 = max(
+            useful,
+            key=lambda item: item[2] / max(item[0].coefficients.numel(), 1),
         )
-        equation, dense, removed = best
         next_residual = residual - dense
-        if int(torch.count_nonzero(next_residual)) >= int(torch.count_nonzero(residual)):
+        if float(next_residual.square().sum()) >= float(residual.square().sum()):
             break
         equations.append(equation)
         residual = next_residual
