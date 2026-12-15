@@ -7,6 +7,7 @@ from .coordinate import (
     decompose_equation_cube,
 )
 from .sequential import SequentialEquationLinear, SequentialReport, StageReport, decompose_sequential
+from .moe import QWEN4_35B_A3B, Qwen4MoESpec, SwiGLUExpert, ExpertRepresentationReport, make_expert_representation, build_expert_from_dense
 from .structured import (
     StructuredReport,
     MonarchLinear,
@@ -32,5 +33,11 @@ __all__ = [
     "SequentialEquationLinear",
     "SequentialReport",
     "StageReport",
+    "QWEN4_35B_A3B",
+    "Qwen4MoESpec",
+    "SwiGLUExpert",
+    "ExpertRepresentationReport",
+    "make_expert_representation",
+    "build_expert_from_dense",
     "decompose_sequential",
 ]
