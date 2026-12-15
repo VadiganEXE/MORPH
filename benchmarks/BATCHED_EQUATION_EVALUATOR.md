@@ -1,0 +1,1 @@
+The direct evaluator batches all equation contractions sharing a support family. This file triggers CI validation of that implementation.
