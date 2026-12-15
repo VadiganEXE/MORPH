@@ -104,7 +104,6 @@ class _Equation(nn.Module):
         self.modulus = equation.modulus
         self.support_coefficients = equation.support_coefficients
         self.residue = equation.residue
-        self.powers = equation.powers
         matrix = torch.zeros((len(out_powers), len(input_powers)), dtype=dtype)
         for power, value in zip(equation.powers, equation.coefficients):
             matrix[out_powers.index((power[0],)), input_powers.index(power[1:])] += value.to(dtype)
@@ -189,7 +188,10 @@ class EquationCoverLinear(nn.Module):
             stride *= shape[axis]
         self.register_buffer("residual_in", flat_input.contiguous())
         self.register_buffer("residual_values", residual_values.to(dtype=dtype).contiguous())
-        self._equation_metadata = tuple(equation_list)
+        self._equation_metadata = tuple(
+            (e.modulus, e.support_coefficients, e.residue, e.powers)
+            for e in equation_list
+        )
 
     def forward(self, x: Tensor) -> Tensor:
         if x.shape[-1] != self.in_features:
@@ -212,16 +214,18 @@ class EquationCoverLinear(nn.Module):
         result = self.residual_values.new_zeros(self.weight_shape)
         if self.residual_values.numel():
             result[tuple(self._residual_coordinates().T)] = self.residual_values
-        input_powers = tuple(sorted({p[1:] for p in self._equation_metadata[0].powers})) if self._equation_metadata else ()
-        out_powers = tuple(sorted({(p[0],) for p in self._equation_metadata[0].powers})) if self._equation_metadata else ()
+        first_powers = self._equation_metadata[0][3] if self._equation_metadata else ()
+        input_powers = tuple(sorted({p[1:] for p in first_powers}))
+        out_powers = tuple(sorted({(p[0],) for p in first_powers}))
         for module, metadata in zip(self.equations, self._equation_metadata):
+            modulus, support_coefficients, residue, powers = metadata
             coefficients = torch.stack([
                 module.coefficient_matrix[out_powers.index((power[0],)), input_powers.index(power[1:])]
-                for power in metadata.powers
+                for power in powers
             ])
             result += _equation_dense(
-                self.weight_shape, metadata.modulus, metadata.support_coefficients,
-                metadata.residue, metadata.powers, coefficients,
+                self.weight_shape, modulus, support_coefficients,
+                residue, powers, coefficients,
                 device=result.device, dtype=result.dtype,
             )
         return result
