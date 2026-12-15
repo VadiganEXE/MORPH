@@ -1,0 +1,35 @@
+name: symbolic-regression
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/morph/symbolic.py"
+      - "tests/test_symbolic.py"
+      - "benchmarks/symbolic_regression.py"
+      - ".github/workflows/symbolic-regression.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/morph/symbolic.py"
+      - "tests/test_symbolic.py"
+      - "benchmarks/symbolic_regression.py"
+      - ".github/workflows/symbolic-regression.yml"
+jobs:
+  symbolic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - run: python -m pip install -e ".[test]"
+      - run: pytest -q tests/test_symbolic.py
+      - run: PYTHONPATH=src python benchmarks/symbolic_regression.py --size 128 --terms 24 --report morph-symbolic-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morph-symbolic-results
+          path: morph-symbolic-results.json
+          if-no-files-found: error
