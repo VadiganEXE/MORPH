@@ -35,3 +35,28 @@ def test_sequential_no_stages_falls_back_to_exact_dense_residual():
     assert report.equation_parameters == 0
     assert report.residual_parameters == weight.numel()
     assert torch.equal(model.represented_weight().half(), weight)
+
+
+
+def test_sequential_inference_uses_fp32_factors_and_accumulation():
+    torch.manual_seed(103)
+    weight = torch.randn(16, 16, dtype=torch.float16)
+    model, _ = decompose_sequential(weight, max_stages=1, max_degree=0,
+                                    max_kron_terms=1, keep_dense_residual=True)
+    assert all(buf.dtype == torch.float32 for stage in model.stages for buf in stage.buffers())
+    assert model.residual is None or model.residual.dtype == torch.float16
+    x = torch.randn(3, 16, dtype=torch.float16)
+    actual = model(x)
+    reference = F.linear(x, weight)
+    assert actual.dtype == torch.float16
+    assert torch.isfinite(actual).all()
+    assert torch.allclose(actual.float(), reference.float(), atol=2e-2, rtol=2e-2)
+
+
+def test_zero_residual_is_removed_at_construction():
+    from morph.sequential import SequentialEquationLinear
+
+    model = SequentialEquationLinear([], torch.zeros(4, 4, dtype=torch.float16))
+    assert model.residual is None
+    x = torch.randn(2, 4)
+    assert torch.equal(model(x), torch.zeros(2, 4))
