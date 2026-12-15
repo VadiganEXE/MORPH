@@ -27,6 +27,27 @@ jobs:
       - name: Batch-1 autoregressive-style sweep
         run: PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 32 64 96 128 --degrees 1 2 3 --kinds smooth mixed random --batch 1 --threads 1 --repeats 5
 
+  lossless-residual-comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip
+      - name: Install CPU PyTorch
+        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - name: Install MORPH
+        run: python -m pip install -e .
+      - name: Compare representations with exact residuals on identical 1 GB dataset
+        run: PYTHONPATH=src python benchmarks/lossless_residual_suite.py --blocks 10 --matrices-per-block 6 --batch 1 --repeats 8 --threads 1 --report morph-lossless-residual-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morph-lossless-residual-results
+          path: morph-lossless-residual-results.json
+          if-no-files-found: error
+
   transformer-weight-stress:
     runs-on: ubuntu-latest
     timeout-minutes: 45
