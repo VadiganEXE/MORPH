@@ -95,7 +95,7 @@ def main() -> None:
                     "edge_ablation_error_delta": float((no_edge_out-full_out).norm()/denom),
                     "stored_values_full": int(full.coefficient_matrix.numel()
                         + full.basis_x.numel() + full.basis_y.numel() + full.basis_w.numel()),
-                    "stored_values_without_edges": int(edge_free.coefficient_matrix.numel()
+                    "active_values_without_edges": int(edge_free.coefficient_matrix.numel()
                         - edge_values + edge_free.basis_x.numel()
                         + edge_free.basis_y.numel() + edge_free.basis_w.numel()),
                 }
