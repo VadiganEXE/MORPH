@@ -24,6 +24,7 @@ def test_greedy_equations_cover_scattered_cube_and_execute_directly():
     assert report.represented_fraction == 1.0
     assert torch.equal(operator.dense_weight(), weight)
 
+    torch.manual_seed(1)
     x = torch.randn(3, 64)
     expected = F.linear(x, weight.reshape(8, 64))
     actual = operator(x)
