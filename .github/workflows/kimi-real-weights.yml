@@ -6,6 +6,7 @@ on:
     branches: [morph/equation-vector-validation]
     paths:
       - "src/morph/low_rank.py"
+      - "src/morph/__init__.py"
       - "benchmarks/kimi_real_weights.py"
       - ".github/workflows/kimi-real-weights.yml"
 
