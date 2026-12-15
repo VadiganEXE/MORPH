@@ -110,31 +110,6 @@ class _Equation(nn.Module):
             matrix[out_powers.index((power[0],)), input_powers.index(power[1:])] += value.to(dtype)
         self.register_buffer("coefficient_matrix", matrix.contiguous())
 
-    def forward(
-        self,
-        x: Tensor,
-        input_features: Tensor,
-        out_features: Tensor,
-        input_integer: Tensor,
-        out_integer: Tensor,
-    ) -> Tensor:
-        batch = x.shape[0]
-        input_key = torch.zeros(input_integer.shape[0], device=x.device, dtype=torch.long)
-        for axis, coefficient in enumerate(self.support_coefficients[1:]):
-            input_key += coefficient * input_integer[:, axis]
-        input_key.remainder_(self.modulus)
-        out_key = (self.residue - self.support_coefficients[0] * out_integer).remainder(self.modulus)
-
-        moments = x.new_zeros((batch, self.modulus, input_features.shape[1]))
-        weighted_features = x.unsqueeze(-1) * input_features.to(dtype=x.dtype).unsqueeze(0)
-        moments.index_add_(1, input_key, weighted_features)
-        selected = moments.index_select(1, out_key)
-        return torch.einsum(
-            "bom,am,oa->bo",
-            selected,
-            self.coefficient_matrix.to(dtype=x.dtype),
-            out_features.to(dtype=x.dtype),
-        )
 
 
 class EquationCoverLinear(nn.Module):
@@ -203,10 +178,32 @@ class EquationCoverLinear(nn.Module):
         original_shape = x.shape[:-1]
         flat = x.reshape(-1, self.in_features)
         out = flat.new_zeros((flat.shape[0], self.out_features))
+        groups: dict[tuple[int, tuple[int, ...]], list[_Equation]] = {}
         for equation in self.equations:
-            out = out + equation(
-                flat, self.input_features, self.out_basis,
-                self.input_integer, self.out_integer,
+            key = (equation.modulus, equation.support_coefficients)
+            groups.setdefault(key, []).append(equation)
+        for (modulus, support_coefficients), group in groups.items():
+            input_key = torch.zeros(self.input_integer.shape[0], device=flat.device, dtype=torch.long)
+            for axis, coefficient in enumerate(support_coefficients[1:]):
+                input_key += coefficient * self.input_integer[:, axis]
+            input_key.remainder_(modulus)
+            moments = flat.new_zeros((flat.shape[0], modulus, self.input_features.shape[1]))
+            weighted_features = flat.unsqueeze(-1) * self.input_features.to(dtype=flat.dtype).unsqueeze(0)
+            moments.index_add_(1, input_key, weighted_features)
+
+            output_keys = torch.stack([
+                (equation.residue - support_coefficients[0] * self.out_integer).remainder(modulus)
+                for equation in group
+            ])
+            selected = moments.index_select(1, output_keys.reshape(-1)).reshape(
+                flat.shape[0], len(group), self.out_features, self.input_features.shape[1]
+            )
+            coefficient_stack = torch.stack([
+                equation.coefficient_matrix.to(dtype=flat.dtype) for equation in group
+            ])
+            out = out + torch.einsum(
+                "beom,eam,oa->bo", selected, coefficient_stack,
+                self.out_basis.to(dtype=flat.dtype),
             )
         if self.residual_dense.numel():
             out = out + F.linear(flat, self.residual_dense.reshape(self.out_features, self.in_features).to(dtype=flat.dtype))
