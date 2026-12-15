@@ -21,3 +21,5 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -e ".[test]"
       - run: pytest -q
+      - name: Smoke-test 3D sweep
+        run: PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 8 12 --degrees 1 2 --kinds smooth random --batch 2 --repeats 3
