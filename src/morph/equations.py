@@ -327,14 +327,6 @@ def _equation_dense(
     return dense.reshape(shape)
 
 
-def _robust_location(values: Tensor, trim_fraction: float = 0.10) -> Tensor:
-    ordered = values.sort().values
-    trim = min(int(ordered.numel() * trim_fraction), max((ordered.numel() - 1) // 2, 0))
-    if trim:
-        ordered = ordered[trim:-trim]
-    return ordered.mean()
-
-
 def _candidate_equations(
     residual: Tensor,
     *,
@@ -375,9 +367,9 @@ def _candidate_equations(
                 target_all = flat_residual[mask].to(torch.float64)
                 try:
                     if degree == 0:
-                        coefficients_train = _robust_location(target_train).reshape(1)
+                        coefficients_train = target_train.median().reshape(1)
                         prediction_validation = coefficients_train.expand_as(target_validation)
-                        coefficients_full = _robust_location(target_all).reshape(1)
+                        coefficients_full = target_all.median().reshape(1)
                     else:
                         design_train = _design(coords[train_mask], powers)
                         coefficients_train = torch.linalg.lstsq(
@@ -417,7 +409,7 @@ def fit_equation_cover(
     moduli: tuple[int, ...] = (2, 3, 5),
     max_equations: int = 100,
     target_residual_fraction: float = 0.05,
-    min_candidate_r2: float = 0.001,
+    min_candidate_r2: float = 0.0005,
     min_family_equations: int | None = None,
     residual_zero_tolerance: float | None = None,
 ) -> tuple[EquationCoverLinear, EquationCoverReport]:
@@ -472,7 +464,7 @@ def fit_equation_cover(
             candidate for candidate in candidates
             if candidate[3] >= max(
                 min_candidate_r2,
-                1.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
+                0.5 * candidate[0].coefficients.numel() / max(candidate[4], 1),
             )
         ]
         if not useful:
