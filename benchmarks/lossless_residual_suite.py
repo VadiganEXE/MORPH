@@ -90,32 +90,51 @@ def lowrank_factors(w: torch.Tensor, rank: int = 8):
     return u.contiguous(), s.contiguous(), vh.contiguous()
 
 
-def run_candidate(name, represented_forward, represented_weight, x, w, dense_ms, repeats):
-    residual = w - represented_weight
-    # Full residual is retained. No thresholding, pruning, or lossy omission.
+def run_candidate(name, represented_forward, represented_weight, representation_bytes, x, w, dense_ms, repeats):
+    # Store the represented component and residual as FP16. Verify the actual
+    # serialized-value reconstruction; if it fails, retain the complete source
+    # matrix and disable the representation for this candidate.
+    represented_weight = represented_weight.detach().to(dtype=torch.float16).contiguous()
+    residual = (w.to(torch.float32) - represented_weight.to(torch.float32)).to(torch.float16)
+    reconstructed = (represented_weight.to(torch.float32) + residual.to(torch.float32)).to(torch.float16)
+    exact_weights = torch.equal(reconstructed, w)
+
+    if not exact_weights:
+        represented_bytes = 0
+        residual = w
+        represented_forward = lambda inp: torch.zeros(
+            (inp.shape[0], OUT), dtype=w.dtype, device=inp.device
+        )
+    else:
+        represented_bytes = int(representation_bytes)
+
     def composite():
-        return represented_forward(x) + F.linear(x.reshape(x.shape[0], -1), residual.reshape(OUT, -1))
+        base = represented_forward(x)
+        correction = F.linear(x.reshape(x.shape[0], -1), residual.reshape(OUT, -1))
+        return base + correction
+
     ref = F.linear(x.reshape(x.shape[0], -1), w.reshape(OUT, -1))
     got = composite()
-    err = float((got-ref).norm() / ref.norm().clamp_min(1e-30))
+    err = float((got.to(torch.float32)-ref.to(torch.float32)).norm()
+                / ref.to(torch.float32).norm().clamp_min(1e-30))
     residual_bytes = residual.numel() * residual.element_size()
-    # represented_weight is not stored; only the representation factors are.
-    representation_bytes = represented_weight._morph_representation_bytes
-    total_bytes = residual_bytes + representation_bytes
+    total_bytes = residual_bytes + represented_bytes
     composite_ms = timed(composite, repeats)
+    original_bytes = w.numel() * w.element_size()
     return {
         "method": name,
         "dense_ms": dense_ms,
         "composite_ms": composite_ms,
-        "speedup": dense_ms / composite_ms,
+        "speedup": dense_ms / max(composite_ms, 1e-12),
         "relative_output_error": err,
         "exact_weight_reconstruction": exact_weights,
+        "fallback_to_original": not exact_weights,
         "residual_dtype": "float16",
         "residual_bytes": residual_bytes,
-        "representation_bytes": representation_bytes,
+        "representation_bytes": represented_bytes,
         "total_stored_bytes": total_bytes,
-        "original_bytes": w.numel() * w.element_size(),
-        "storage_reduction": (w.numel()*w.element_size()) / total_bytes,
+        "original_bytes": original_bytes,
+        "storage_reduction": original_bytes / max(total_bytes, 1),
     }
 
 
@@ -148,13 +167,13 @@ def main():
             p3 = rep3.representation_parameters
             dense3 = layer3.dense_cube().detach()
             dense3._morph_representation_bytes = p3 * cube.element_size()
-            candidates.append(run_candidate("3d_polynomial_d2", layer3, dense3, x, cube, dense_ms, args.repeats))
+            candidates.append(run_candidate("3d_polynomial_d2", layer3, dense3, p3 * cube.element_size(), x, cube, dense_ms, args.repeats))
 
             # 2-D coordinate equation on the exact same flattened matrix.
             layer2, rep2 = decompose_equation_table(w2, degree_out=4, degree_in=4)
             dense2 = layer2.dense_weight().detach().reshape_as(cube)
             dense2._morph_representation_bytes = rep2.representation_parameters * cube.element_size()
-            candidates.append(run_candidate("2d_coordinate_d4", lambda inp: layer2(inp.reshape(inp.shape[0], -1)), dense2, x, cube, dense_ms, args.repeats))
+            candidates.append(run_candidate("2d_coordinate_d4", lambda inp: layer2(inp.reshape(inp.shape[0], -1)), dense2, rep2.representation_parameters * cube.element_size(), x, cube, dense_ms, args.repeats))
 
             # Truncated low-rank factorization on the same matrix.
             u, s, vh = lowrank_factors(w2, rank=8)
@@ -164,7 +183,7 @@ def main():
             def lowrank_forward(inp):
                 z = (inp.reshape(inp.shape[0], -1) @ vh.T) * s
                 return z @ u.T
-            candidates.append(run_candidate("low_rank_svd_r8", lowrank_forward, approx3, x, cube, dense_ms, args.repeats))
+            candidates.append(run_candidate("low_rank_svd_r8", lowrank_forward, approx3, (u.numel()+s.numel()+vh.numel()) * cube.element_size(), x, cube, dense_ms, args.repeats))
 
             # Select the fastest lossless composite; all candidates retain full residual.
             best = min(candidates, key=lambda r: r["composite_ms"])
@@ -180,14 +199,14 @@ def main():
     summary = {
         "experiment": "same 10 x ~100MB FP16 blocks; 3D polynomial vs 2D coordinate vs rank-8 SVD",
         "synthetic_only": True,
-        "residual_policy": "FP16 residual retained only when exact FP16 reconstruction succeeds; otherwise original FP16 tile fallback",
+        "residual_policy": "FP16 represented component plus FP16 residual; exact reconstruction checked elementwise; failed candidates fall back to original FP16 tile",
         "block_count": args.blocks,
         "matrices_per_block": args.matrices_per_block,
         "weight_dtype": "float16",
         "total_original_bytes": sum(c["original_bytes"] for c in bests),
         "best_composite_speedup_geomean": float(torch.tensor([c["speedup"] for c in bests]).log().mean().exp()),
         "best_storage_reduction_geomean": float(torch.tensor([c["storage_reduction"] for c in bests]).log().mean().exp()),
-        "max_relative_output_error": max(c["relative_output_error"] for c in flattened),
+        "max_relative_output_error": max(c["relative_output_error"] for c in flattened),\n        "exact_reconstruction_candidate_count": sum(c["exact_weight_reconstruction"] for c in flattened),\n        "fallback_candidate_count": sum(c["fallback_to_original"] for c in flattened),
         "mean_best_composite_speedup": sum(c["speedup"] for c in bests)/len(bests),
         "mean_best_storage_reduction": sum(c["storage_reduction"] for c in bests)/len(bests),
         "best_method_counts": {m:sum(r["best"]==m for r in results) for m in ("3d_polynomial_d2","2d_coordinate_d4","low_rank_svd_r8")},
