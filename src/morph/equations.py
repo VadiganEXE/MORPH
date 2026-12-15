@@ -262,8 +262,7 @@ class EquationCoverLinear(nn.Module):
                 term_out_indices = [out_powers.index((power[0],)) for power in powers]
                 term_in_indices = [input_powers.index(power[1:]) for power in powers]
                 term_selected = torch.stack([
-                    selected[..., out_index, in_index]
-                    for out_index, in_index in zip(term_out_indices, term_in_indices)
+                    selected[..., in_index] for in_index in term_in_indices
                 ], dim=-1)
                 term_out = torch.tensor(
                     term_out_indices, device=work.device, dtype=torch.long
