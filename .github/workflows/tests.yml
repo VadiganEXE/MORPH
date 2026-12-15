@@ -40,8 +40,8 @@ jobs:
         run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
       - name: Install MORPH
         run: python -m pip install -e .
-      - name: Compare representations with exact residuals on identical 1 GB dataset
-        run: PYTHONPATH=src python benchmarks/lossless_residual_suite.py --blocks 10 --matrices-per-block 6 --batch 1 --repeats 8 --threads 1 --report morph-lossless-residual-results.json
+      - name: Compare representations with exact residuals on identical 1 GB FP16 dataset
+        run: PYTHONPATH=src python benchmarks/lossless_residual_suite.py --blocks 10 --matrices-per-block 12 --batch 1 --repeats 8 --threads 1 --report morph-lossless-residual-results.json
       - uses: actions/upload-artifact@v4
         with:
           name: morph-lossless-residual-results
