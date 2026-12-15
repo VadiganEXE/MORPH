@@ -333,13 +333,13 @@ def _candidate_equations(
     degree: int,
     moduli: tuple[int, ...],
     patterns: dict[int, tuple[tuple[int, ...], ...]],
-) -> tuple[list[tuple[Equation, Tensor, int]], int]:
+) -> tuple[list[tuple[Equation, Tensor, float, float, int]], int]:
     shape = tuple(residual.shape)
     device = residual.device
     coords = _coordinates(shape, device=device, dtype=torch.float64) if degree else None
     powers = _powers(len(shape), degree)
     flat_residual = residual.reshape(-1)
-    candidates: list[tuple[Equation, Tensor, int]] = []
+    candidates: list[tuple[Equation, Tensor, float, float, int]] = []
     scored = 0
     flat_index = torch.arange(residual.numel(), device=device, dtype=torch.long)
     for modulus in moduli:
@@ -388,7 +388,7 @@ def _candidate_equations(
                 r2 = reduction / max(float(before_sse), 1e-30)
                 if reduction <= 0.0:
                     continue
-                candidates.append((equation, dense, reduction, r2))
+                candidates.append((equation, dense, reduction, r2, count))
     return candidates, scored
 
 
@@ -446,11 +446,17 @@ def fit_equation_cover(
         if not candidates:
             break
         # Maximize exactly eliminated values per stored scalar coefficient.
-        useful = [candidate for candidate in candidates if candidate[3] >= min_candidate_r2]
+        useful = [
+            candidate for candidate in candidates
+            if candidate[3] >= max(
+                min_candidate_r2,
+                3.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
+            )
+        ]
         if not useful:
             break
         # Prefer the largest reduction in residual energy per fitted parameter.
-        equation, dense, reduction, r2 = max(
+        equation, dense, reduction, r2, support_count = max(
             useful,
             key=lambda item: item[2] / max(item[0].coefficients.numel(), 1),
         )
