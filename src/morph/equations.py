@@ -342,6 +342,9 @@ def _candidate_equations(
     candidates: list[tuple[Equation, Tensor, float, float, int]] = []
     scored = 0
     flat_index = torch.arange(residual.numel(), device=device, dtype=torch.long)
+    # Deterministic coordinate holdout: fit candidate parameters on one half,
+    # score the equation on unseen coordinates, then refit on all support.
+    train_parity = flat_index.remainder(2) == 0
     for modulus in moduli:
         for support_coefficients in patterns[modulus]:
             keys = torch.zeros_like(flat_index)
@@ -351,46 +354,53 @@ def _candidate_equations(
             keys.remainder_(modulus)
             for residue in range(modulus):
                 mask = keys == residue
+                train_mask = mask & train_parity
+                validation_mask = mask & ~train_parity
                 count = int(mask.sum())
-                if count < len(powers):
+                train_count = int(train_mask.sum())
+                validation_count = int(validation_mask.sum())
+                if min(train_count, validation_count) < len(powers):
                     continue
                 scored += 1
-                target = flat_residual[mask]
+                target_train = flat_residual[train_mask].to(torch.float64)
+                target_validation = flat_residual[validation_mask].to(torch.float64)
+                target_all = flat_residual[mask].to(torch.float64)
                 try:
                     if degree == 0:
-                        # Median is robust to sparse random corruptions/outliers;
-                        # mean would smear them across every coordinate in the
-                        # support and turn a sparse residual into a dense one.
-                        coefficients = target.to(dtype=torch.float64).median().reshape(1)
+                        coefficients_train = target_train.median().reshape(1)
+                        prediction_validation = coefficients_train.expand_as(target_validation)
+                        coefficients_full = target_all.median().reshape(1)
                     else:
-                        design = _design(coords[mask], powers)
-                        coefficients = torch.linalg.lstsq(
-                            design, target.to(dtype=torch.float64)
+                        design_train = _design(coords[train_mask], powers)
+                        coefficients_train = torch.linalg.lstsq(
+                            design_train, target_train
+                        ).solution
+                        design_validation = _design(coords[validation_mask], powers)
+                        prediction_validation = design_validation @ coefficients_train
+                        design_all = _design(coords[mask], powers)
+                        coefficients_full = torch.linalg.lstsq(
+                            design_all, target_all
                         ).solution
                 except RuntimeError:
                     continue
+
+                before_sse = torch.sum(target_validation.square())
+                after_sse = torch.sum((target_validation - prediction_validation).square())
+                reduction = float(before_sse - after_sse)
+                r2 = reduction / max(float(before_sse), 1e-30)
+                if reduction <= 0.0:
+                    continue
+
                 equation = Equation(
                     modulus, support_coefficients, residue, powers,
-                    coefficients.to(dtype=residual.dtype).detach().cpu(),
+                    coefficients_full.to(dtype=residual.dtype).detach().cpu(),
                 )
                 dense = _equation_dense(
                     shape, modulus, support_coefficients, residue, powers,
                     equation.coefficients, device=device, dtype=residual.dtype,
                 )
-                # Score the fitted equation by the fraction of local residual
-                # energy it explains. This deliberately permits noisy values:
-                # the equation explains the structured component and the
-                # remaining noise stays in the residual.
-                prediction = dense.reshape(-1)[mask]
-                before_sse = torch.sum(target.to(torch.float64).square())
-                after_sse = torch.sum((target.to(torch.float64) - prediction.to(torch.float64)).square())
-                reduction = float((before_sse - after_sse).clamp_min(0.0))
-                r2 = reduction / max(float(before_sse), 1e-30)
-                if reduction <= 0.0:
-                    continue
-                candidates.append((equation, dense, reduction, r2, count))
+                candidates.append((equation, dense, reduction, r2, validation_count))
     return candidates, scored
-
 
 def fit_equation_cover(
     weight: Tensor,
@@ -450,7 +460,7 @@ def fit_equation_cover(
             candidate for candidate in candidates
             if candidate[3] >= max(
                 min_candidate_r2,
-                8.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
+                4.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
             )
         ]
         if not useful:
