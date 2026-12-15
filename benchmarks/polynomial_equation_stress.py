@@ -137,6 +137,10 @@ def main():
         support_families=((1, 1), (1, 2), (1, 3), (1, 4))
     )
     broad_sparse = corrupt_sparse(broad, 0.05)
+    large, large_planted = build_polynomial_matrix(
+        size=128, support_families=((1, 1), (1, 2), (1, 3), (1, 4))
+    )
+    large_sparse = corrupt_sparse(large, 0.05)
     torch.manual_seed(20261221)
     random_control = torch.randn_like(exact) * float(exact.std())
     results = [
@@ -144,6 +148,8 @@ def main():
         run_case("32_overlapping_degree1_equations_plus_10pct_sparse_outliers", sparse, len(planted)),
         run_case("64_overlapping_degree1_equations_four_support_families_exact", broad, len(broad_planted)),
         run_case("64_overlapping_degree1_equations_four_support_families_plus_5pct_outliers", broad_sparse, len(broad_planted)),
+        run_case("128x128_64_equations_four_support_families_exact", large, len(large_planted)),
+        run_case("128x128_64_equations_four_support_families_plus_5pct_outliers", large_sparse, len(large_planted)),
         run_case("fully_random_gaussian_control", random_control, 0),
     ]
     print(json.dumps({
