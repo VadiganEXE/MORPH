@@ -62,3 +62,41 @@ def test_cube_bias_and_shape_validation():
         pass
     else:
         raise AssertionError("wrong input cube shape should fail")
+
+
+def test_3d_separable_projection_handles_larger_non_cubic_tensor():
+    torch.manual_seed(104)
+    nx, ny, nw = 64, 48, 32
+    ax = torch.linspace(-1, 1, nx, dtype=torch.float64)
+    ay = torch.linspace(-1, 1, ny, dtype=torch.float64)
+    aw = torch.linspace(-1, 1, nw, dtype=torch.float64)
+    cube = (
+        (1 + 0.2 * ax[:, None, None] + 0.1 * ax[:, None, None] ** 2)
+        * (1 - 0.3 * ay[None, :, None] + 0.05 * ay[None, :, None] ** 3)
+        * (1 + 0.4 * aw[None, None, :] + 0.1 * aw[None, None, :] ** 2)
+    )
+    layer, report = decompose_equation_cube(cube, degree_x=2, degree_y=3, degree_w=2)
+    probe = torch.randn(3, ny, nw, dtype=torch.float64)
+    expected = torch.einsum("...ij,oij->...o", probe, cube)
+    assert report.relative_frobenius_error < 1e-10
+    assert report.decomposition_seconds > 0
+    assert report.representation_parameters < report.original_parameters
+    assert torch.allclose(layer(probe), expected, atol=1e-8, rtol=1e-8)
+
+
+def test_3d_random_control_reports_uncompressed_residual():
+    torch.manual_seed(105)
+    cube = torch.randn(24, 20, 16, dtype=torch.float64)
+    _, report = decompose_equation_cube(cube, degree_x=2, degree_y=2, degree_w=2)
+    assert report.relative_frobenius_error > 0.8
+    assert report.decomposition_seconds > 0
+
+
+def test_3d_full_basis_recovers_arbitrary_small_cube():
+    torch.manual_seed(106)
+    cube = torch.randn(5, 4, 3, dtype=torch.float64)
+    layer, report = decompose_equation_cube(cube, degree_x=4, degree_y=3, degree_w=2)
+    probe = torch.randn(2, 4, 3, dtype=torch.float64)
+    expected = torch.einsum("...ij,oij->...o", probe, cube)
+    assert report.relative_frobenius_error < 1e-9
+    assert torch.allclose(layer(probe), expected, atol=1e-8, rtol=1e-8)
