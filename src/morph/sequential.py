@@ -206,7 +206,7 @@ def decompose_sequential(
         total_generated += counters["generated"]
         total_evaluated += evaluated_this_stage
         total_fit_failures += counters["fit_failures"]
-        selected_count = 0 if best is None else 1
+        selected_count = int(best is not None and before - best[4] >= min_relative_improvement)
         total_rejected += evaluated_this_stage - selected_count
         if best is None:
             reports.append(StageReport(
