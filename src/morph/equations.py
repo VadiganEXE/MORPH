@@ -291,13 +291,13 @@ def _candidate_equations(
     degree: int,
     moduli: tuple[int, ...],
     patterns: dict[int, tuple[tuple[int, ...], ...]],
-) -> tuple[list[tuple[Equation, Tensor, int]], int]:
+) -> tuple[list[tuple[Equation, Tensor, float]], int]:
     shape = tuple(residual.shape)
     device = residual.device
     coords = _coordinates(shape, device=device, dtype=torch.float64) if degree else None
     powers = _powers(len(shape), degree)
     flat_residual = residual.reshape(-1)
-    candidates: list[tuple[Equation, Tensor, int]] = []
+    candidates: list[tuple[Equation, Tensor, float]] = []
     scored = 0
     flat_index = torch.arange(residual.numel(), device=device, dtype=torch.long)
     for modulus in moduli:
@@ -332,10 +332,16 @@ def _candidate_equations(
                     shape, modulus, support_coefficients, residue, powers,
                     equation.coefficients, device=device, dtype=residual.dtype,
                 )
-                removed = int(((flat_residual == dense.reshape(-1)) & (dense.reshape(-1) != 0)).sum())
-                if removed == 0:
+                # Score the reduction in residual squared error, not only
+                # bitwise-equal entries. Approximation error is never discarded:
+                # it remains in the residual and is added during inference.
+                prediction = dense.reshape(-1)[mask]
+                before_error = torch.sum(target.to(torch.float64).square())
+                after_error = torch.sum((target.to(torch.float64) - prediction.to(torch.float64)).square())
+                improvement = float((before_error - after_error).item())
+                if not math.isfinite(improvement) or improvement <= 1e-18:
                     continue
-                candidates.append((equation, dense, removed))
+                candidates.append((equation, dense, improvement))
     return candidates, scored
 
 
@@ -411,7 +417,9 @@ def fit_equation_cover(
             )
             equation, contribution, _ = best
             next_residual = stage_residual - contribution
-            if int(torch.count_nonzero(next_residual)) >= int(torch.count_nonzero(stage_residual)):
+            old_energy = float(stage_residual.to(torch.float64).square().sum())
+            new_energy = float(next_residual.to(torch.float64).square().sum())
+            if not math.isfinite(new_energy) or new_energy >= old_energy - max(old_energy, 1.0) * 1e-14:
                 break
             equations.append(equation)
             stage_residual = next_residual
