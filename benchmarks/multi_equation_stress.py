@@ -67,6 +67,18 @@ def run_case(name, weight, planted_equations, max_equations=64):
             str(key): sum(1 for m, item_support, _, _ in operator._equation_metadata if (m, item_support) == key)
             for key in sorted({(m, item_support) for m, item_support, _, _ in operator._equation_metadata})
         },
+        "discovered_residues": {
+            str(key): sorted({residue for m, item_support, residue, _ in operator._equation_metadata if (m, item_support) == key})
+            for key in sorted({(m, item_support) for m, item_support, _, _ in operator._equation_metadata})
+        },
+        "residual_counts_by_known_support": {
+            str((16, coeffs)): torch.bincount(
+                ((operator._residual_coordinates()[:, 0] * coeffs[0]
+                  + operator._residual_coordinates()[:, 1] * coeffs[1]) % 16),
+                minlength=16,
+            ).tolist()
+            for coeffs in ((1, 1), (1, 2))
+        },
         "candidate_count": report.candidate_count,
         "represented_fraction": report.represented_fraction,
         "residual_fraction": report.residual_fraction,
