@@ -557,34 +557,39 @@ def fit_equation_cover(
         candidate_count += scored
         if not candidates:
             break
-        # Maximize exactly eliminated values per stored scalar coefficient.
-        def passes_validation(candidate: tuple[Equation, Tensor, float, float, int, float]) -> bool:
-            # Higher-degree equations spend more fitted degrees of freedom;
-            # require stronger held-out evidence before activating a family.
-            complexity_factor = 0.5 if degree == 0 else 4.0
-            return candidate[3] >= max(
-                min_candidate_r2,
-                complexity_factor * candidate[0].coefficients.numel() / max(candidate[4], 1),
-            )
-
-        strict_useful = [candidate for candidate in candidates if passes_validation(candidate)]
-        if not strict_useful and not active_families:
-            break
-        family_counts: dict[tuple[int, tuple[int, ...]], int] = {}
-        for candidate in strict_useful:
+        # Validate a support family collectively across its residues. Requiring
+        # every residue to pass independently rejects overlapping families:
+        # interference from the other families can make individual residues
+        # weak even when the aggregate held-out signal is strong.
+        family_candidates: dict[tuple[int, tuple[int, ...]], list[tuple[Equation, Tensor, float, float, int, float]]] = {}
+        for candidate in candidates:
+            if candidate[2] <= 0.0 or candidate[3] <= 0.0:
+                continue
             family = (candidate[0].modulus, candidate[0].support_coefficients)
-            family_counts[family] = family_counts.get(family, 0) + 1
+            family_candidates.setdefault(family, []).append(candidate)
+
         if current_family is not None:
-            # Finish one validated support family before activating another.
             eligible_families = {current_family}
         else:
             eligible_families = set(active_families)
-            for family, count in family_counts.items():
-                required = min_family_equations
-                if required is None:
-                    required = max(2, (2 * family[0] + 2) // 3)
-                if count >= required:
+            for family, family_items in family_candidates.items():
+                aggregate_reduction = sum(item[2] for item in family_items)
+                aggregate_baseline = sum(
+                    item[2] / max(item[3], 1e-30) for item in family_items
+                )
+                aggregate_r2 = aggregate_reduction / max(aggregate_baseline, 1e-30)
+                total_parameters = sum(
+                    item[0].coefficients.numel() for item in family_items
+                )
+                total_validation = sum(item[4] for item in family_items)
+                complexity_threshold = (
+                    4.0 * total_parameters / max(total_validation, 1)
+                )
+                if aggregate_r2 >= max(min_candidate_r2, complexity_threshold):
                     eligible_families.add(family)
+
+        if not eligible_families:
+            break
         # Once a family is validated across many residues, admit its remaining
         # positive held-out improvements even when an individual residue is
         # weak. Each support/residue is selected at most once, so noise cannot
