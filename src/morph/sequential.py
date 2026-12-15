@@ -67,7 +67,7 @@ class SequentialEquationLinear(nn.Module):
         for stage in self.stages:
             out = out + stage(work)
         if self.residual.numel() and torch.count_nonzero(self.residual).item():
-            out = out + F.linear(work, self.residual)
+            out = out + F.linear(work, self.residual.to(dtype=torch.float64))
         if self.bias is not None:
             out = out + self.bias
         return out.to(dtype=x.dtype)
