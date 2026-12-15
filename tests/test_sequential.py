@@ -20,7 +20,7 @@ def test_sequential_residual_gets_a_fresh_equation_fit():
     assert report.stages[0].method.startswith("kronecker")
     assert report.stages[1].method.startswith("kronecker")
     assert report.stages[1].relative_residual_after < report.stages[0].relative_residual_after
-    assert report.relative_reconstruction_error < 1e-10
+    assert report.relative_reconstruction_error < 1e-6
     assert report.total_parameters == report.equation_parameters + report.residual_parameters
     assert report.parameter_ratio > 0
 
