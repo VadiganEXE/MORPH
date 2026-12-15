@@ -64,8 +64,8 @@ def run_case(name, weight, planted_equations, max_equations=64):
         "planted_equation_components": planted_equations,
         "discovered_equations": report.equation_count,
         "discovered_support_families": {
-            str((modulus, support)): sum(1 for m, support, _, _ in operator._equation_metadata if m == modulus and support == support)
-            for modulus, support, _, _ in operator._equation_metadata
+            str(key): sum(1 for m, item_support, _, _ in operator._equation_metadata if (m, item_support) == key)
+            for key in sorted({(m, item_support) for m, item_support, _, _ in operator._equation_metadata})
         },
         "candidate_count": report.candidate_count,
         "represented_fraction": report.represented_fraction,
