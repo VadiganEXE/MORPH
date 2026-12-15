@@ -69,9 +69,9 @@ residual is empty. The measured report was:
 - Original storage: 16 MiB; represented storage: 65,672 bytes (**255.5x**).
 - Estimated multiply-accumulate count: 4,194,304 dense vs 6,144 equation-path
   operations (**682.7x** fewer by this simplified count).
-- CPU batch-1 latency: 0.302 ms dense vs 0.178 ms equation path (**1.69x**).
+- CPU batch-1 latency: 0.786 ms dense vs 0.201 ms equation path (**3.90x**).
 - Exact weight reconstruction passed; relative output error was
-  `6.76e-7`.
+  `2.75e-6`.
 
 This is a synthetic structure designed to match the current equation family.
 It does not establish the same compression or speedup on pretrained model
