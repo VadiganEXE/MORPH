@@ -2,7 +2,7 @@ name: equation-cover
 
 on:
   push:
-    branches: [main, equation-cover-rewrite]
+    branches: [main, equation-cover-rewrite, morph/equation-vector-validation]
   pull_request:
     branches: [main]
 
