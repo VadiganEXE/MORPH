@@ -191,20 +191,17 @@ class EquationCoverLinear(nn.Module):
             weighted_features = flat.unsqueeze(-1) * self.input_features.to(dtype=flat.dtype).unsqueeze(0)
             moments.index_add_(1, input_key, weighted_features)
 
-            output_keys = torch.stack([
-                (equation.residue - support_coefficients[0] * self.out_integer).remainder(modulus)
-                for equation in group
-            ])
-            selected = moments.index_select(1, output_keys.reshape(-1)).reshape(
-                flat.shape[0], len(group), self.out_features, self.input_features.shape[1]
-            )
-            coefficient_stack = torch.stack([
-                equation.coefficient_matrix.to(dtype=flat.dtype) for equation in group
-            ])
-            out = out + torch.einsum(
-                "beom,eam,oa->bo", selected, coefficient_stack,
-                self.out_basis.to(dtype=flat.dtype),
-            )
+            output_basis = self.out_basis.to(dtype=flat.dtype)
+            for equation in group:
+                output_key = (
+                    equation.residue - support_coefficients[0] * self.out_integer
+                ).remainder(modulus)
+                selected = moments.index_select(1, output_key)
+                out = out + torch.einsum(
+                    "bom,am,oa->bo", selected,
+                    equation.coefficient_matrix.to(dtype=flat.dtype),
+                    output_basis,
+                )
         if self.residual_dense.numel():
             out = out + F.linear(flat, self.residual_dense.reshape(self.out_features, self.in_features).to(dtype=flat.dtype))
         elif self.residual_values.numel():
