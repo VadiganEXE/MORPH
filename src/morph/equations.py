@@ -448,6 +448,7 @@ def fit_equation_cover(
     equations: list[Equation] = []
     candidate_count = 0
     active_families: set[tuple[int, tuple[int, ...]]] = set()
+    selected_support_residues: set[tuple[int, tuple[int, ...], int]] = set()
     target_nnz = math.floor(original.numel() * target_residual_fraction)
 
     for _ in range(max_equations):
@@ -460,17 +461,17 @@ def fit_equation_cover(
         if not candidates:
             break
         # Maximize exactly eliminated values per stored scalar coefficient.
-        useful = [
-            candidate for candidate in candidates
-            if candidate[3] >= max(
+        def passes_validation(candidate: tuple[Equation, Tensor, float, float, int]) -> bool:
+            return candidate[3] >= max(
                 min_candidate_r2,
                 0.5 * candidate[0].coefficients.numel() / max(candidate[4], 1),
             )
-        ]
-        if not useful:
+
+        strict_useful = [candidate for candidate in candidates if passes_validation(candidate)]
+        if not strict_useful and not active_families:
             break
         family_counts: dict[tuple[int, tuple[int, ...]], int] = {}
-        for candidate in useful:
+        for candidate in strict_useful:
             family = (candidate[0].modulus, candidate[0].support_coefficients)
             family_counts[family] = family_counts.get(family, 0) + 1
         eligible_families = set(active_families)
@@ -480,9 +481,15 @@ def fit_equation_cover(
                 required = max(2, (2 * family[0] + 2) // 3)
             if count >= required:
                 eligible_families.add(family)
+        # Once a family is validated across many residues, admit its remaining
+        # positive held-out improvements even when an individual residue is
+        # weak. Each support/residue is selected at most once, so noise cannot
+        # be repeatedly peeled from the same location.
         useful = [
-            candidate for candidate in useful
+            candidate for candidate in candidates
             if (candidate[0].modulus, candidate[0].support_coefficients) in eligible_families
+            and (candidate[0].modulus, candidate[0].support_coefficients, candidate[0].residue)
+            not in selected_support_residues
         ]
         if not useful:
             break
@@ -494,6 +501,7 @@ def fit_equation_cover(
             key=lambda item: item[2] / max(item[0].coefficients.numel(), 1),
         )
         active_families.add((equation.modulus, equation.support_coefficients))
+        selected_support_residues.add((equation.modulus, equation.support_coefficients, equation.residue))
         next_residual = residual - dense
         if float(next_residual.square().sum()) >= float(residual.square().sum()):
             break
