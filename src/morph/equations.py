@@ -87,54 +87,48 @@ class EquationCoverReport:
 
 
 class _Equation(nn.Module):
-    def __init__(self, shape: tuple[int, ...], equation: Equation, dtype: torch.dtype):
+    def __init__(
+        self,
+        shape: tuple[int, ...],
+        equation: Equation,
+        input_powers: tuple[tuple[int, ...], ...],
+        out_powers: tuple[tuple[int, ...], ...],
+        dtype: torch.dtype,
+    ):
         super().__init__()
-        self.shape = shape
         self.modulus = equation.modulus
         self.support_coefficients = equation.support_coefficients
         self.residue = equation.residue
         self.powers = equation.powers
-        self.register_buffer("coefficients", equation.coefficients.to(dtype=dtype).contiguous())
+        matrix = torch.zeros((len(out_powers), len(input_powers)), dtype=dtype)
+        for power, value in zip(equation.powers, equation.coefficients):
+            matrix[out_powers.index((power[0],)), input_powers.index(power[1:])] += value.to(dtype)
+        self.register_buffer("coefficient_matrix", matrix.contiguous())
 
-        input_shape = shape[1:]
-        input_coords = _coordinates(input_shape, device=self.coefficients.device, dtype=dtype)
-        input_integer = _integer_coordinates(input_shape, device=self.coefficients.device)
-        input_key = torch.zeros(input_integer.shape[0], device=input_integer.device, dtype=torch.long)
+    def forward(
+        self,
+        x: Tensor,
+        input_features: Tensor,
+        out_features: Tensor,
+        input_integer: Tensor,
+        out_integer: Tensor,
+    ) -> Tensor:
+        batch = x.shape[0]
+        input_key = torch.zeros(input_integer.shape[0], device=x.device, dtype=torch.long)
         for axis, coefficient in enumerate(self.support_coefficients[1:]):
             input_key += coefficient * input_integer[:, axis]
         input_key.remainder_(self.modulus)
-
-        input_powers = tuple(sorted({p[1:] for p in self.powers}))
-        input_features = _design(input_coords, input_powers)
-        out_coords = _coordinates((shape[0],), device=self.coefficients.device, dtype=dtype)
-        out_integer = torch.arange(shape[0], device=self.coefficients.device, dtype=torch.long)
         out_key = (self.residue - self.support_coefficients[0] * out_integer).remainder(self.modulus)
-        out_powers = tuple(sorted({(p[0],) for p in self.powers}))
-        out_features = _design(out_coords, out_powers)
 
-        coefficient_matrix = torch.zeros(
-            (len(out_powers), len(input_powers)),
-            device=self.coefficients.device,
-            dtype=dtype,
-        )
-        for power, value in zip(self.powers, self.coefficients):
-            coefficient_matrix[out_powers.index((power[0],)), input_powers.index(power[1:])] += value
-
-        self.register_buffer("input_key", input_key)
-        self.register_buffer("input_features", input_features)
-        self.register_buffer("out_key", out_key)
-        self.register_buffer("out_features", out_features)
-        self.register_buffer("coefficient_matrix", coefficient_matrix)
-
-    def forward(self, x: Tensor) -> Tensor:
-        # x: [batch, flattened input coordinates]
-        batch = x.shape[0]
-        moments = x.new_zeros((batch, self.modulus, self.input_features.shape[1]))
-        weighted_features = x.unsqueeze(-1) * self.input_features.unsqueeze(0)
-        moments.index_add_(1, self.input_key, weighted_features)
-        selected = moments.index_select(1, self.out_key)
+        moments = x.new_zeros((batch, self.modulus, input_features.shape[1]))
+        weighted_features = x.unsqueeze(-1) * input_features.to(dtype=x.dtype).unsqueeze(0)
+        moments.index_add_(1, input_key, weighted_features)
+        selected = moments.index_select(1, out_key)
         return torch.einsum(
-            "bom,am,oa->bo", selected, self.coefficient_matrix, self.out_features
+            "bom,am,oa->bo",
+            selected,
+            self.coefficient_matrix.to(dtype=x.dtype),
+            out_features.to(dtype=x.dtype),
         )
 
 
@@ -156,7 +150,27 @@ class EquationCoverLinear(nn.Module):
         self.weight_shape = tuple(shape)
         self.in_features = math.prod(shape[1:])
         self.out_features = shape[0]
-        self.equations = nn.ModuleList([_Equation(self.weight_shape, e, dtype) for e in equations])
+        equation_list = list(equations)
+        powers = equation_list[0].powers if equation_list else ()
+        input_powers = tuple(sorted({p[1:] for p in powers}))
+        out_powers = tuple(sorted({(p[0],) for p in powers}))
+        input_shape = shape[1:]
+        input_coords = _coordinates(input_shape, device=torch.device("cpu"), dtype=dtype)
+        out_coords = _coordinates((shape[0],), device=torch.device("cpu"), dtype=dtype)
+        self.register_buffer(
+            "input_features",
+            _design(input_coords, input_powers) if input_powers else torch.empty((self.in_features, 0), dtype=dtype),
+        )
+        self.register_buffer(
+            "out_features",
+            _design(out_coords, out_powers) if out_powers else torch.empty((self.out_features, 0), dtype=dtype),
+        )
+        self.register_buffer("input_integer", _integer_coordinates(input_shape, device=torch.device("cpu")))
+        self.register_buffer("out_integer", torch.arange(shape[0], dtype=torch.long))
+        self.equations = nn.ModuleList([
+            _Equation(shape, e, input_powers, out_powers, dtype) for e in equation_list
+        ])
+
         indices = residual_indices.to(dtype=torch.long)
         self.register_buffer("residual_out", indices[:, 0].contiguous())
         flat_input = torch.zeros(indices.shape[0], dtype=torch.long)
@@ -166,6 +180,7 @@ class EquationCoverLinear(nn.Module):
             stride *= shape[axis]
         self.register_buffer("residual_in", flat_input.contiguous())
         self.register_buffer("residual_values", residual_values.to(dtype=dtype).contiguous())
+        self._equation_metadata = tuple(equation_list)
 
     def forward(self, x: Tensor) -> Tensor:
         if x.shape[-1] != self.in_features:
@@ -174,21 +189,38 @@ class EquationCoverLinear(nn.Module):
         flat = x.reshape(-1, self.in_features)
         out = flat.new_zeros((flat.shape[0], self.out_features))
         for equation in self.equations:
-            out = out + equation(flat)
+            out = out + equation(
+                flat, self.input_features, self.out_features_basis,
+                self.input_integer, self.out_integer,
+            )
         if self.residual_values.numel():
-            contributions = flat.index_select(1, self.residual_in) * self.residual_values
+            contributions = flat.index_select(1, self.residual_in) * self.residual_values.to(dtype=flat.dtype)
             out.index_add_(1, self.residual_out, contributions)
         return out.reshape(*original_shape, self.out_features)
+
+    @property
+    def out_features_basis(self) -> Tensor:
+        return self.out_features_basis_buffer
+
+    @property
+    def out_features_basis_buffer(self) -> Tensor:
+        return self.out_features
 
     def dense_weight(self) -> Tensor:
         """Validation-only reconstruction; never called by forward."""
         result = self.residual_values.new_zeros(self.weight_shape)
         if self.residual_values.numel():
             result[tuple(self._residual_coordinates().T)] = self.residual_values
-        for equation in self.equations:
+        input_powers = tuple(sorted({p[1:] for p in self._equation_metadata[0].powers})) if self._equation_metadata else ()
+        out_powers = tuple(sorted({(p[0],) for p in self._equation_metadata[0].powers})) if self._equation_metadata else ()
+        for module, metadata in zip(self.equations, self._equation_metadata):
+            coefficients = torch.stack([
+                module.coefficient_matrix[out_powers.index((power[0],)), input_powers.index(power[1:])]
+                for power in metadata.powers
+            ])
             result += _equation_dense(
-                self.weight_shape, equation.modulus, equation.support_coefficients,
-                equation.residue, equation.powers, equation.coefficients,
+                self.weight_shape, metadata.modulus, metadata.support_coefficients,
+                metadata.residue, metadata.powers, coefficients,
                 device=result.device, dtype=result.dtype,
             )
         return result
@@ -205,7 +237,6 @@ class EquationCoverLinear(nn.Module):
         for stride, size in zip(strides, dims):
             coords.append(torch.div(remaining, stride, rounding_mode="floor") % size)
         return torch.stack(coords, dim=1)
-
 
 def _equation_dense(
     shape: tuple[int, ...], modulus: int, support_coefficients: tuple[int, ...],
