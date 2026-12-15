@@ -121,10 +121,10 @@ def run_case(size: int, kind: str, batches: list[int], repeats: int,
         complete_error = float(torch.linalg.vector_norm(complete_output - reference) / denom)
         row = {
             "batch": batch,
-            "dense_fp32_ms": median_latency_ms(dense32, warmup, repeats),
-            "dense_fp64_ms": median_latency_ms(dense64, warmup, repeats),
-            "equations_only_ms": median_latency_ms(eq_only, warmup, repeats),
-            "complete_sequential_ms": median_latency_ms(complete, warmup, repeats),
+            "dense_fp32_ms": median_latency_ms(dense32, warmup=warmup, repeats=repeats),
+            "dense_fp64_ms": median_latency_ms(dense64, warmup=warmup, repeats=repeats),
+            "equations_only_ms": median_latency_ms(eq_only, warmup=warmup, repeats=repeats),
+            "complete_sequential_ms": median_latency_ms(complete, warmup=warmup, repeats=repeats),
             "equations_only_relative_output_error": eq_error,
             "complete_relative_output_error": complete_error,
         }
