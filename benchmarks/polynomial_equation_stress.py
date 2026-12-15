@@ -7,6 +7,7 @@ import torch
 import torch.nn.functional as F
 
 from morph import fit_equation_cover
+from morph.equations import _candidate_equations, _patterns
 
 
 def build_polynomial_matrix(size=64, modulus=16, support_families=((1, 1), (1, 2))):
@@ -77,6 +78,31 @@ def run_case(name, weight, planted_count):
     }
 
 
+def candidate_diagnostics(weight):
+    patterns = {16: _patterns(2, 16)}
+    candidates, scored = _candidate_equations(
+        weight, degree=1, moduli=(16,), patterns=patterns
+    )
+    grouped = {}
+    for equation, _, reduction, r2, validation_count, full_reduction in candidates:
+        key = str((equation.modulus, equation.support_coefficients))
+        item = grouped.setdefault(key, {
+            "candidate_count": 0,
+            "max_validation_l1_reduction": 0.0,
+            "max_full_l1_reduction": 0.0,
+            "max_validation_count": 0,
+        })
+        item["candidate_count"] += 1
+        item["max_validation_l1_reduction"] = max(item["max_validation_l1_reduction"], r2)
+        item["max_full_l1_reduction"] = max(item["max_full_l1_reduction"], full_reduction)
+        item["max_validation_count"] = max(item["max_validation_count"], validation_count)
+    return {
+        "patterns_searched": [list(pattern) for pattern in patterns[16]],
+        "candidate_support_diagnostics": grouped,
+        "scored_candidates": scored,
+    }
+
+
 def main():
     torch.set_num_threads(1)
     exact, planted = build_polynomial_matrix()
@@ -101,6 +127,7 @@ def main():
         "equation_families": [
             "affine polynomial on (row + k*column) mod 16, k=1..4",
         ],
+        "broad_signal_diagnostics": candidate_diagnostics(broad),
         "results": results,
     }, indent=2))
 
