@@ -60,3 +60,20 @@ def test_zero_residual_is_removed_at_construction():
     assert model.residual is None
     x = torch.randn(2, 4)
     assert torch.equal(model(x), torch.zeros(2, 4))
+
+
+
+def test_sequential_reports_candidate_bank_counts():
+    torch.manual_seed(104)
+    weight = torch.randn(16, 16)
+    _, report = decompose_sequential(
+        weight, max_stages=1, max_degree=2, max_kron_terms=3,
+        min_relative_improvement=0.0, keep_dense_residual=True,
+    )
+    # 3x3 polynomial settings plus three rank prefixes for each ordered
+    # factor-layout pair. 16 has three divisors greater than one.
+    assert report.candidates_generated == 9 + 3 * 3 * 3
+    assert report.candidates_evaluated <= report.candidates_generated
+    assert report.candidates_rejected <= report.candidates_evaluated
+    assert report.stages[0].candidates_generated == report.candidates_generated
+    assert report.candidate_fit_failures >= 0
