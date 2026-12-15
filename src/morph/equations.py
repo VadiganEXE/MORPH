@@ -172,6 +172,39 @@ class EquationCoverLinear(nn.Module):
         self.equations = nn.ModuleList([
             _Equation(shape, e, input_powers, out_powers, dtype) for e in equation_list
         ])
+        grouped_indices: dict[tuple[int, tuple[int, ...]], list[int]] = {}
+        for index, equation in enumerate(equation_list):
+            grouped_indices.setdefault(
+                (equation.modulus, equation.support_coefficients), []
+            ).append(index)
+        self._evaluation_groups = []
+        for group_index, ((modulus, support_coefficients), equation_indices) in enumerate(grouped_indices.items()):
+            input_key = torch.zeros(self.in_features, dtype=torch.long)
+            for axis, coefficient in enumerate(support_coefficients[1:]):
+                input_key += coefficient * self.input_integer[:, axis]
+            input_key.remainder_(modulus)
+            input_key_name = f"equation_input_key_{group_index}"
+            self.register_buffer(input_key_name, input_key)
+            is_constant = (
+                len(input_powers) == 1 and not any(input_powers[0])
+                and len(out_powers) == 1 and not any(out_powers[0])
+            )
+            lookup_name = None
+            if is_constant:
+                coefficients_by_residue = torch.zeros((modulus,), dtype=dtype)
+                for equation_index in equation_indices:
+                    equation = self.equations[equation_index]
+                    coefficients_by_residue[equation.residue] += equation.coefficient_matrix[0, 0]
+                row_keys = (support_coefficients[0] * self.out_integer).remainder(modulus)
+                input_residues = torch.arange(modulus, dtype=torch.long)
+                lookup = coefficients_by_residue[
+                    (row_keys[:, None] + input_residues[None, :]).remainder(modulus)
+                ]
+                lookup_name = f"equation_lookup_{group_index}"
+                self.register_buffer(lookup_name, lookup.contiguous())
+            self._evaluation_groups.append(
+                (modulus, support_coefficients, input_key_name, lookup_name, tuple(equation_indices))
+            )
 
         indices = residual_indices.to(dtype=torch.long)
         self.register_buffer("residual_out", indices[:, 0].contiguous())
@@ -197,45 +230,20 @@ class EquationCoverLinear(nn.Module):
         work_dtype = torch.float32 if flat.dtype in (torch.float16, torch.bfloat16) else flat.dtype
         work = flat.to(dtype=work_dtype)
         out = work.new_zeros((work.shape[0], self.out_features))
-        groups: dict[tuple[int, tuple[int, ...]], list[_Equation]] = {}
-        for equation in self.equations:
-            key = (equation.modulus, equation.support_coefficients)
-            groups.setdefault(key, []).append(equation)
-        for (modulus, support_coefficients), group in groups.items():
-            input_key = torch.zeros(self.input_integer.shape[0], device=flat.device, dtype=torch.long)
-            for axis, coefficient in enumerate(support_coefficients[1:]):
-                input_key += coefficient * self.input_integer[:, axis]
-            input_key.remainder_(modulus)
-            moments = work.new_zeros((work.shape[0], modulus, self.input_features.shape[1]))
-            weighted_features = work.unsqueeze(-1) * self.input_features.to(dtype=work_dtype).unsqueeze(0)
-            moments.index_add_(1, input_key, weighted_features)
-
-            if self.input_features.shape[1] == 1:
-                # Degree-0 equations reduce to a small modular lookup matrix.
-                # Contract grouped input sums with that matrix using GEMM;
-                # avoid the high-overhead general polynomial einsum path.
-                residue_indices = torch.tensor(
-                    [equation.residue for equation in group],
-                    device=flat.device, dtype=torch.long,
-                )
-                residue_values = torch.stack([
-                    equation.coefficient_matrix.reshape(-1)[0].to(dtype=work_dtype)
-                    for equation in group
-                ])
-                coefficients_by_residue = work.new_zeros((modulus,))
-                coefficients_by_residue.index_add_(
-                    0, residue_indices, residue_values
-                )
-                row_keys = (
-                    support_coefficients[0] * self.out_integer
-                ).remainder(modulus)
-                input_residues = torch.arange(modulus, device=flat.device)
-                lookup = coefficients_by_residue[
-                    (row_keys[:, None] + input_residues[None, :]).remainder(modulus)
-                ]
-                out = out + moments.squeeze(-1) @ lookup.transpose(0, 1)
+        for modulus, support_coefficients, input_key_name, lookup_name, equation_indices in self._evaluation_groups:
+            input_key = getattr(self, input_key_name)
+            if lookup_name is not None:
+                # Degree-zero equation family: grouped input sums followed by
+                # one small GEMM using the precomputed modular lookup table.
+                moments = work.new_zeros((work.shape[0], modulus))
+                moments.index_add_(1, input_key, work)
+                out = out + moments @ getattr(self, lookup_name).to(dtype=work_dtype).transpose(0, 1)
             else:
+                moments = work.new_zeros((work.shape[0], modulus, self.input_features.shape[1]))
+                weighted_features = work.unsqueeze(-1) * self.input_features.to(dtype=work_dtype).unsqueeze(0)
+                moments.index_add_(1, input_key, weighted_features)
                 output_basis = self.out_basis.to(dtype=work_dtype)
+                group = [self.equations[index] for index in equation_indices]
                 output_keys = torch.stack([
                     (equation.residue - support_coefficients[0] * self.out_integer).remainder(modulus)
                     for equation in group
