@@ -24,4 +24,4 @@ jobs:
       - name: Smoke-test 3D sweep
         run: PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 8 12 --degrees 1 2 --kinds smooth random --batch 2 --repeats 3
       - name: CPU block-size, degree, and residual sweep
-        run: PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 16 32 48 64 --degrees 1 2 3 4 --kinds smooth mixed random --batch 4 --repeats 20
+        run: PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 16 32 48 64 96 128 --degrees 1 2 3 4 --kinds smooth mixed random --batch 4 --repeats 20
