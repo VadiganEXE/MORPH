@@ -91,7 +91,9 @@ def _fit_butterfly(layer:ButterflyLinear,weight:Tensor,steps:int,lr:float)->tupl
     layer.factors.requires_grad_(True); opt=torch.optim.Adam([layer.factors],lr=lr)
     eye=torch.eye(weight.shape[1],device=weight.device,dtype=weight.dtype); started=time.perf_counter()
     for _ in range(steps):
-        opt.zero_grad(set_to_none=True); loss=(layer(eye).T-weight).square().mean(); loss.backward(); opt.step()
+        opt.zero_grad(set_to_none=True); pred=layer(eye)
+        if layer.bias is not None: pred=pred-layer.bias
+        loss=(pred.T-weight).square().mean(); loss.backward(); opt.step()
     layer.factors.requires_grad_(False); elapsed=time.perf_counter()-started
     with torch.no_grad(): err=(layer.dense_weight()-weight).norm()/weight.norm().clamp_min(1e-30)
     return float(err),elapsed
