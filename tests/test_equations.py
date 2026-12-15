@@ -89,3 +89,29 @@ def test_fp16_equation_forward():
     assert report.residual_values == 0
     assert torch.equal(operator.dense_weight(), weight)
     assert torch.allclose(actual, expected, atol=1e-2, rtol=1e-2)
+
+
+def test_residual_gets_an_independent_higher_degree_equation_pass():
+    # The first pass can only fit one constant per modular support. Its
+    # residual is a linear pattern, which the second pass must discover anew.
+    i, j = torch.meshgrid(torch.arange(8), torch.arange(8), indexing="ij")
+    parity = (i + j) % 2
+    base = torch.where(parity == 0, 3.0, 5.0)
+    weight = (base + 0.25 * i + 0.5 * j).to(torch.float64)
+
+    first_only, first_report = fit_equation_cover(
+        weight, degree=0, moduli=(2,), max_equations=2,
+        target_residual_fraction=0.0, residual_max_equations=0,
+    )
+    two_pass, two_report = fit_equation_cover(
+        weight, degree=0, moduli=(2,), max_equations=2,
+        target_residual_fraction=0.0, residual_degree=1,
+        residual_moduli=(2,), residual_max_equations=4,
+    )
+
+    assert first_report.residual_values > 0
+    assert two_report.equation_count > first_report.equation_count
+    assert two_report.residual_values == 0
+    assert torch.equal(two_pass.dense_weight(), weight)
+    x = torch.randn(3, 8, dtype=torch.float64)
+    assert torch.allclose(two_pass(x), F.linear(x, weight), atol=1e-10, rtol=1e-10)
