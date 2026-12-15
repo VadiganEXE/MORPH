@@ -188,7 +188,8 @@ def main() -> None:
         for matrix_index in range(args.matrices_per_block):
             weight = block[matrix_index].contiguous()
             cube = weight.reshape(OUT, IN_Y, IN_W)
-            dense_fn = lambda: F.linear(x_flat, weight)
+            weight_matrix = weight.reshape(OUT, IN_Y * IN_W)
+            dense_fn = lambda: F.linear(x_flat, weight_matrix)
             dense_ms = timed(dense_fn, warmup=2, repeats=args.repeats)
             reference = dense_fn()
 
@@ -211,25 +212,25 @@ def main() -> None:
                 # Best-case sparse-residual storage estimate. A packed uint32
                 # linear index plus FP16 value costs 6 bytes/nonzero. This is
                 # a storage estimate, not an implemented serialization format.
-                flat = residual.abs().flatten()
                 residual_rows = []
-                for fraction in (0.01, 0.05, 0.10, 0.20):
-                    k = max(1, int(flat.numel() * fraction))
-                    threshold = torch.kthvalue(flat, flat.numel() - k + 1).values
-                    retained = int((flat >= threshold).sum())
-                    remaining = residual.flatten()
-                    mask = remaining.abs() >= threshold
-                    tail = remaining.masked_fill(mask, 0)
-                    tail_l2 = float(
-                        tail.norm() / cube.norm().clamp_min(1e-30)
-                    )
-                    sparse_bytes = retained * 6
-                    residual_rows.append({
-                        "top_fraction": fraction,
-                        "retained_values": retained,
-                        "packed_fp16_residual_bytes_estimate": sparse_bytes,
-                        "residual_error_after_retaining_top_values": tail_l2,
-                    })
+                if degree == args.degrees[-1]:
+                    flat = residual.abs().flatten()
+                    for fraction in (0.01, 0.05, 0.10, 0.20):
+                        k = max(1, int(flat.numel() * fraction))
+                        threshold = torch.kthvalue(flat, flat.numel() - k + 1).values
+                        retained_mask = flat >= threshold
+                        retained = int(retained_mask.sum())
+                        tail = flat.masked_fill(retained_mask, 0)
+                        tail_l2 = float(
+                            tail.norm() / cube.norm().clamp_min(1e-30)
+                        )
+                        sparse_bytes = retained * 6
+                        residual_rows.append({
+                            "top_fraction": fraction,
+                            "retained_values": retained,
+                            "packed_fp16_residual_bytes_estimate": sparse_bytes,
+                            "residual_error_after_retaining_top_values": tail_l2,
+                        })
 
                 # Report coefficients/bases in FP32, matching current execution.
                 representation_bytes = report.representation_parameters * 4
