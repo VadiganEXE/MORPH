@@ -26,6 +26,9 @@ class StageReport:
     relative_residual_before: float
     relative_residual_after: float
     fit_seconds: float
+    candidates_generated: int
+    candidates_evaluated: int
+    candidate_fit_failures: int
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,10 @@ class SequentialReport:
     relative_reconstruction_error: float
     stages: tuple[StageReport, ...]
     fit_seconds: float
+    candidates_generated: int
+    candidates_evaluated: int
+    candidates_rejected: int
+    candidate_fit_failures: int
 
     @property
     def total_parameters(self) -> int:
@@ -92,11 +99,19 @@ def _factor_pairs(n: int) -> list[tuple[int, int]]:
     return [(a, n // a) for a in range(2, n + 1) if n % a == 0]
 
 
-def _candidate_fits(weight: Tensor, max_degree: int, max_kron_terms: int):
-    """Yield independently fitted candidate representations for this residual."""
+def _candidate_fits(
+    weight: Tensor, max_degree: int, max_kron_terms: int,
+    counters: dict[str, int],
+):
+    """Yield polynomial candidates and every Kronecker rank prefix.
+
+    One SVD per factor layout produces up to max_kron_terms distinct candidates.
+    Rank prefixes avoid repeating the same expensive SVD for ranks 1..K.
+    """
     rows, cols = weight.shape
     for dout in range(max_degree + 1):
         for din in range(max_degree + 1):
+            counters["generated"] += 1
             try:
                 layer, _ = decompose_equation_table(
                     weight, degree_out=dout, degree_in=din
@@ -104,19 +119,23 @@ def _candidate_fits(weight: Tensor, max_degree: int, max_kron_terms: int):
                 layer = layer.to(device=weight.device, dtype=torch.float64)
                 yield f"equation_table(dout={dout},din={din})", layer
             except (RuntimeError, ValueError):
-                continue
+                counters["fit_failures"] += 1
 
     for out_a, out_b in _factor_pairs(rows):
         for in_a, in_b in _factor_pairs(cols):
+            counters["generated"] += max_kron_terms
             try:
-                layer, _ = decompose_kronecker(
+                full, _ = decompose_kronecker(
                     weight, (out_a, out_b), (in_a, in_b),
                     max_relative_error=0.0, max_terms=max_kron_terms,
                 )
-                layer = layer.to(device=weight.device, dtype=torch.float64)
-                yield f"kronecker(out={out_a}x{out_b},in={in_a}x{in_b})", layer
+                full = full.to(device=weight.device, dtype=torch.float64)
+                for rank in range(1, full.A.shape[0] + 1):
+                    layer = KroneckerLinear(full.A[:rank].contiguous(), full.B[:rank].contiguous())
+                    yield f"kronecker(out={out_a}x{out_b},in={in_a}x{in_b},rank={rank})", layer
+                counters["fit_failures"] += max(0, max_kron_terms - full.A.shape[0])
             except (RuntimeError, ValueError):
-                continue
+                counters["fit_failures"] += max_kron_terms
 
 
 def decompose_sequential(
@@ -124,7 +143,7 @@ def decompose_sequential(
     *,
     max_stages: int = 3,
     max_degree: int = 4,
-    max_kron_terms: int = 8,
+    max_kron_terms: int = 4,
     min_relative_improvement: float = 1e-4,
     target_relative_error: float = 0.0,
     keep_dense_residual: bool = True,
@@ -153,6 +172,10 @@ def decompose_sequential(
     stages: list[nn.Module] = []
     reports: list[StageReport] = []
     equation_parameters = 0
+    total_generated = 0
+    total_evaluated = 0
+    total_rejected = 0
+    total_fit_failures = 0
 
     for index in range(max_stages):
         before = float(torch.linalg.vector_norm(residual) / initial_norm)
@@ -161,12 +184,15 @@ def decompose_sequential(
         best = None
         best_gain_per_parameter = 0.0
         fit_started = time.perf_counter()
-        for method, layer in _candidate_fits(residual, max_degree, max_kron_terms):
+        counters = {"generated": 0, "fit_failures": 0}
+        evaluated_this_stage = 0
+        for method, layer in _candidate_fits(residual, max_degree, max_kron_terms, counters):
             params = sum(t.numel() for t in layer.buffers()) + sum(
                 p.numel() for p in layer.parameters()
             )
             if params <= 0 or params >= residual.numel():
                 continue
+            evaluated_this_stage += 1
             represented = layer.dense_weight().to(device="cpu", dtype=torch.float64)
             candidate_residual = residual - represented
             after_norm = torch.linalg.vector_norm(candidate_residual)
@@ -177,13 +203,29 @@ def decompose_sequential(
                 best_gain_per_parameter = gain_per_parameter
                 best = (method, layer, params, candidate_residual, float(after_norm / initial_norm))
         fit_seconds = time.perf_counter() - fit_started
+        total_generated += counters["generated"]
+        total_evaluated += evaluated_this_stage
+        total_fit_failures += counters["fit_failures"]
+        selected_count = 0 if best is None else 1
+        total_rejected += evaluated_this_stage - selected_count
         if best is None:
+            reports.append(StageReport(
+                index, "no_candidate", 0, before, before, fit_seconds,
+                counters["generated"], evaluated_this_stage, counters["fit_failures"],
+            ))
             break
         method, layer, params, next_residual, after = best
         if before - after < min_relative_improvement:
+            reports.append(StageReport(
+                index, "below_minimum_improvement", 0, before, before, fit_seconds,
+                counters["generated"], evaluated_this_stage, counters["fit_failures"],
+            ))
             break
         stages.append(layer)
-        reports.append(StageReport(index, method, params, before, after, fit_seconds))
+        reports.append(StageReport(
+            index, method, params, before, after, fit_seconds,
+            counters["generated"], evaluated_this_stage, counters["fit_failures"],
+        ))
         equation_parameters += params
         residual = next_residual
         if after <= target_relative_error:
@@ -206,6 +248,10 @@ def decompose_sequential(
         relative_reconstruction_error=error,
         stages=tuple(reports),
         fit_seconds=time.perf_counter() - started,
+        candidates_generated=total_generated,
+        candidates_evaluated=total_evaluated,
+        candidates_rejected=total_rejected,
+        candidate_fit_failures=total_fit_failures,
     )
     # Preserve compact storage dtype for the residual GEMM.
     if model.residual is not None:
