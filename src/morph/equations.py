@@ -327,15 +327,6 @@ def _equation_dense(
     return dense.reshape(shape)
 
 
-def _robust_location(values: Tensor, trim_fraction: float = 0.10) -> Tensor:
-    """Trim both tails before estimating a constant equation coefficient."""
-    ordered = values.sort().values
-    trim = min(int(ordered.numel() * trim_fraction), max((ordered.numel() - 1) // 2, 0))
-    if trim:
-        ordered = ordered[trim:-trim]
-    return ordered.mean()
-
-
 def _candidate_equations(
     residual: Tensor,
     *,
@@ -376,9 +367,9 @@ def _candidate_equations(
                 target_all = flat_residual[mask].to(torch.float64)
                 try:
                     if degree == 0:
-                        coefficients_train = _robust_location(target_train).reshape(1)
+                        coefficients_train = target_train.median().reshape(1)
                         prediction_validation = coefficients_train.expand_as(target_validation)
-                        coefficients_full = _robust_location(target_all).reshape(1)
+                        coefficients_full = target_all.median().reshape(1)
                     else:
                         design_train = _design(coords[train_mask], powers)
                         coefficients_train = torch.linalg.lstsq(
@@ -419,6 +410,7 @@ def fit_equation_cover(
     max_equations: int = 100,
     target_residual_fraction: float = 0.05,
     min_candidate_r2: float = 0.005,
+    min_family_equations: int | None = None,
     residual_zero_tolerance: float | None = None,
 ) -> tuple[EquationCoverLinear, EquationCoverReport]:
     """Greedily cover exact representable coordinate patterns, leaving a sparse residual.
@@ -439,6 +431,8 @@ def fit_equation_cover(
         raise ValueError("target_residual_fraction must be between zero and one")
     if not 0.0 <= min_candidate_r2 <= 1.0:
         raise ValueError("min_candidate_r2 must be between zero and one")
+    if min_family_equations is not None and min_family_equations < 1:
+        raise ValueError("min_family_equations must be positive")
     if residual_zero_tolerance is not None and residual_zero_tolerance < 0.0:
         raise ValueError("residual_zero_tolerance must be non-negative")
     if not moduli or any(p < 2 for p in moduli):
@@ -453,6 +447,7 @@ def fit_equation_cover(
     patterns = {p: _patterns(weight.ndim, p) for p in moduli}
     equations: list[Equation] = []
     candidate_count = 0
+    active_families: set[tuple[int, tuple[int, ...]]] = set()
     target_nnz = math.floor(original.numel() * target_residual_fraction)
 
     for _ in range(max_equations):
@@ -474,11 +469,31 @@ def fit_equation_cover(
         ]
         if not useful:
             break
-        # Prefer the largest reduction in residual energy per fitted parameter.
+        family_counts: dict[tuple[int, tuple[int, ...]], int] = {}
+        for candidate in useful:
+            family = (candidate[0].modulus, candidate[0].support_coefficients)
+            family_counts[family] = family_counts.get(family, 0) + 1
+        eligible_families = set(active_families)
+        for family, count in family_counts.items():
+            required = min_family_equations
+            if required is None:
+                required = max(2, family[0] // 2)
+            if count >= required:
+                eligible_families.add(family)
+        useful = [
+            candidate for candidate in useful
+            if (candidate[0].modulus, candidate[0].support_coefficients) in eligible_families
+        ]
+        if not useful:
+            break
+        # Activate a support family only when multiple residues independently
+        # validate. This blocks one-off accidental correlations from stealing
+        # iterations from a real multi-residue equation family.
         equation, dense, reduction, r2, support_count = max(
             useful,
             key=lambda item: item[2] / max(item[0].coefficients.numel(), 1),
         )
+        active_families.add((equation.modulus, equation.support_coefficients))
         next_residual = residual - dense
         if float(next_residual.square().sum()) >= float(residual.square().sum()):
             break
