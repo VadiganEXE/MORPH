@@ -409,7 +409,7 @@ def fit_equation_cover(
     moduli: tuple[int, ...] = (2, 3, 5),
     max_equations: int = 100,
     target_residual_fraction: float = 0.05,
-    min_candidate_r2: float = 0.001,
+    min_candidate_r2: float = 0.0005,
     min_family_equations: int | None = None,
     residual_zero_tolerance: float | None = None,
 ) -> tuple[EquationCoverLinear, EquationCoverReport]:
@@ -448,6 +448,7 @@ def fit_equation_cover(
     equations: list[Equation] = []
     candidate_count = 0
     active_families: set[tuple[int, tuple[int, ...]]] = set()
+    selected_support_residues: set[tuple[int, tuple[int, ...], int]] = set()
     target_nnz = math.floor(original.numel() * target_residual_fraction)
 
     for _ in range(max_equations):
@@ -462,9 +463,11 @@ def fit_equation_cover(
         # Maximize exactly eliminated values per stored scalar coefficient.
         useful = [
             candidate for candidate in candidates
-            if candidate[3] >= max(
+            if (candidate[0].modulus, candidate[0].support_coefficients, candidate[0].residue)
+            not in selected_support_residues
+            and candidate[3] >= max(
                 min_candidate_r2,
-                1.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
+                0.5 * candidate[0].coefficients.numel() / max(candidate[4], 1),
             )
         ]
         if not useful:
@@ -494,6 +497,7 @@ def fit_equation_cover(
             key=lambda item: item[2] / max(item[0].coefficients.numel(), 1),
         )
         active_families.add((equation.modulus, equation.support_coefficients))
+        selected_support_residues.add((equation.modulus, equation.support_coefficients, equation.residue))
         next_residual = residual - dense
         if float(next_residual.square().sum()) >= float(residual.square().sum()):
             break
