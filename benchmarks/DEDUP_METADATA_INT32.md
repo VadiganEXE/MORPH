@@ -1,0 +1,1 @@
+CI trigger for compact equation metadata and int32 coordinate-key validation.
