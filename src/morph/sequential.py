@@ -33,6 +33,7 @@ class SequentialReport:
     original_parameters: int
     equation_parameters: int
     residual_parameters: int
+    bias_parameters: int
     relative_reconstruction_error: float
     stages: tuple[StageReport, ...]
     fit_seconds: float
@@ -199,6 +200,7 @@ def decompose_sequential(
         original_parameters=original_parameters,
         equation_parameters=equation_parameters,
         residual_parameters=residual_parameters,
+        bias_parameters=0 if bias is None else bias.numel(),
         relative_reconstruction_error=error,
         stages=tuple(reports),
         fit_seconds=time.perf_counter() - started,
