@@ -379,6 +379,7 @@ def fit_equation_cover(
 
     nz = torch.nonzero(residual, as_tuple=False)
     values = residual[tuple(nz.T)] if nz.numel() else residual.new_empty((0,))
+    residual_count = int(values.numel())
     dense_fallback = residual if residual_count > math.floor(original.numel() * 0.20) else None
     if dense_fallback is not None:
         nz = torch.empty((0, weight.ndim), dtype=torch.long)
@@ -387,7 +388,6 @@ def fit_equation_cover(
         shape, equations, nz, values, dtype=weight.dtype,
         residual_dense=dense_fallback,
     )
-    residual_count = int(values.numel())
     equation_parameters = sum(module.coefficient_matrix.numel() for module in model.equations)
     seen_storages: set[tuple[int, int]] = set()
     runtime_buffer_bytes = 0
