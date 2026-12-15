@@ -190,30 +190,35 @@ class EquationCoverLinear(nn.Module):
                 and len(out_powers) == 1 and not any(out_powers[0])
             )
             lookup_name = None
+            row_key_name = None
             if is_constant:
                 coefficients_by_residue = torch.zeros((modulus,), dtype=dtype)
                 for equation_index in equation_indices:
                     equation = self.equations[equation_index]
                     coefficients_by_residue[equation.residue] += equation.coefficient_matrix[0, 0]
-                row_keys = (support_coefficients[0] * self.out_integer).remainder(modulus)
+                row_residues = torch.arange(modulus, dtype=torch.long)
                 input_residues = torch.arange(modulus, dtype=torch.long)
                 lookup = coefficients_by_residue[
-                    (row_keys[:, None] + input_residues[None, :]).remainder(modulus)
+                    (row_residues[:, None] + input_residues[None, :]).remainder(modulus)
                 ]
                 lookup_name = f"equation_lookup_{group_index}"
                 self.register_buffer(lookup_name, lookup.contiguous())
+                row_keys = (support_coefficients[0] * self.out_integer).remainder(modulus)
+                row_key_name = f"equation_row_key_{group_index}"
+                self.register_buffer(row_key_name, row_keys.contiguous())
             self._evaluation_groups.append(
-                (modulus, support_coefficients, input_key_name, lookup_name, tuple(equation_indices))
+                (modulus, support_coefficients, input_key_name, lookup_name, row_key_name, tuple(equation_indices))
             )
 
         indices = residual_indices.to(dtype=torch.long)
-        self.register_buffer("residual_out", indices[:, 0].contiguous())
+        index_dtype = torch.int32 if math.prod(shape) <= 2**31 - 1 else torch.int64
+        self.register_buffer("residual_out", indices[:, 0].to(dtype=index_dtype).contiguous())
         flat_input = torch.zeros(indices.shape[0], dtype=torch.long)
         stride = 1
         for axis in range(len(shape) - 1, 0, -1):
             flat_input += indices[:, axis] * stride
             stride *= shape[axis]
-        self.register_buffer("residual_in", flat_input.contiguous())
+        self.register_buffer("residual_in", flat_input.to(dtype=index_dtype).contiguous())
         self.register_buffer("residual_values", residual_values.to(dtype=dtype).contiguous())
         dense_buffer = residual_dense.to(dtype=dtype).contiguous() if residual_dense is not None else torch.empty((0,), dtype=dtype)
         self.register_buffer("residual_dense", dense_buffer)
@@ -230,14 +235,15 @@ class EquationCoverLinear(nn.Module):
         work_dtype = torch.float32 if flat.dtype in (torch.float16, torch.bfloat16) else flat.dtype
         work = flat.to(dtype=work_dtype)
         out = work.new_zeros((work.shape[0], self.out_features))
-        for modulus, support_coefficients, input_key_name, lookup_name, equation_indices in self._evaluation_groups:
+        for modulus, support_coefficients, input_key_name, lookup_name, row_key_name, equation_indices in self._evaluation_groups:
             input_key = getattr(self, input_key_name)
             if lookup_name is not None:
                 # Degree-zero equation family: grouped input sums followed by
                 # one small GEMM using the precomputed modular lookup table.
                 moments = work.new_zeros((work.shape[0], modulus))
                 moments.index_add_(1, input_key, work)
-                out = out + moments @ getattr(self, lookup_name).to(dtype=work_dtype).transpose(0, 1)
+                reduced = moments @ getattr(self, lookup_name).to(dtype=work_dtype).transpose(0, 1)
+                out = out + reduced.index_select(1, getattr(self, row_key_name))
             else:
                 moments = work.new_zeros((work.shape[0], modulus, self.input_features.shape[1]))
                 weighted_features = work.unsqueeze(-1) * self.input_features.to(dtype=work_dtype).unsqueeze(0)
@@ -461,7 +467,7 @@ def fit_equation_cover(
     nz = torch.nonzero(residual, as_tuple=False)
     values = residual[tuple(nz.T)] if nz.numel() else residual.new_empty((0,))
     residual_count = int(values.numel())
-    sparse_break_even = weight.element_size() / (16 + weight.element_size())
+    sparse_break_even = weight.element_size() / (2 * (4 if original.numel() <= 2**31 - 1 else 8) + weight.element_size())
     dense_fallback = residual if residual_count > math.floor(original.numel() * sparse_break_even) else None
     if dense_fallback is not None:
         nz = torch.empty((0, weight.ndim), dtype=torch.long)
