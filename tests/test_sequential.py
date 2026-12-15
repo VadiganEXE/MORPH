@@ -21,6 +21,8 @@ def test_sequential_residual_gets_a_fresh_equation_fit():
     assert report.stages[1].method.startswith("kronecker")
     assert report.stages[1].relative_residual_after < report.stages[0].relative_residual_after
     assert report.relative_reconstruction_error < 1e-10
+    assert report.total_parameters == report.equation_parameters + report.residual_parameters
+    assert report.parameter_ratio > 0
 
     inputs = torch.randn(5, 8)
     assert torch.allclose(model(inputs), F.linear(inputs, weight), atol=1e-5, rtol=1e-5)
