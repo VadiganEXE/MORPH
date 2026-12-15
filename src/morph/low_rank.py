@@ -109,7 +109,7 @@ class LowRankResidualLinear(nn.Module):
         )
         left_bytes = bytes(self.left.detach().cpu().contiguous().untyped_storage())
         right_bytes = bytes(self.right.detach().cpu().contiguous().untyped_storage())
-        bitmap_bytes = bytes(bitmap.untyped_storage())
+        bitmap_bytes = bytes(bitmap.untyped_storage()) if indices.numel() else b""
         values_bytes = bytes(values.detach().cpu().contiguous().untyped_storage())
         return header + left_bytes + right_bytes + bitmap_bytes + values_bytes
 
@@ -130,7 +130,7 @@ class LowRankResidualLinear(nn.Module):
         element_size = torch.empty((), dtype=dtype).element_size()
         left_size = out_features * rank * element_size
         right_size = rank * in_features * element_size
-        bitmap_size = (out_features * in_features + 7) // 8
+        bitmap_size = (out_features * in_features + 7) // 8 if residual_count else 0
         values_size = residual_count * 4
         expected_size = header_size + left_size + right_size + bitmap_size + values_size
         if len(payload) != expected_size:
@@ -140,7 +140,10 @@ class LowRankResidualLinear(nn.Module):
         offset += left_size
         right = torch.frombuffer(bytearray(payload[offset:offset + right_size]), dtype=dtype).clone()
         offset += right_size
-        bitmap = torch.frombuffer(bytearray(payload[offset:offset + bitmap_size]), dtype=torch.uint8).clone()
+        bitmap = (
+            torch.frombuffer(bytearray(payload[offset:offset + bitmap_size]), dtype=torch.uint8).clone()
+            if bitmap_size else torch.empty((0,), dtype=torch.uint8)
+        )
         offset += bitmap_size
         values = (
             torch.frombuffer(bytearray(payload[offset:offset + values_size]), dtype=torch.float32).clone()
