@@ -210,23 +210,47 @@ class EquationCoverLinear(nn.Module):
             weighted_features = work.unsqueeze(-1) * self.input_features.to(dtype=work_dtype).unsqueeze(0)
             moments.index_add_(1, input_key, weighted_features)
 
-            output_basis = self.out_basis.to(dtype=work_dtype)
-            # Batch all residues sharing the same support equation. The old
-            # per-equation loop launched one contraction per residue and made
-            # dozens of equations dramatically slower than dense GEMV/GEMM.
-            output_keys = torch.stack([
-                (equation.residue - support_coefficients[0] * self.out_integer).remainder(modulus)
-                for equation in group
-            ])
-            selected = moments[:, output_keys, :]
-            coefficient_stack = torch.stack([
-                equation.coefficient_matrix.to(dtype=work_dtype)
-                for equation in group
-            ])
-            out = out + torch.einsum(
-                "beom,eam,oa->bo", selected,
-                coefficient_stack, output_basis,
-            )
+            if self.input_features.shape[1] == 1:
+                # Degree-0 equations reduce to a small modular lookup matrix.
+                # Contract grouped input sums with that matrix using GEMM;
+                # avoid the high-overhead general polynomial einsum path.
+                residue_indices = torch.tensor(
+                    [equation.residue for equation in group],
+                    device=flat.device, dtype=torch.long,
+                )
+                residue_values = torch.stack([
+                    equation.coefficient_matrix.reshape(-1)[0].to(dtype=work_dtype)
+                    for equation in group
+                ])
+                coefficients_by_residue = work.new_zeros((modulus,))
+                coefficients_by_residue.index_add_(
+                    0, residue_indices, residue_values
+                )
+                row_keys = (
+                    support_coefficients[0] * self.out_integer
+                ).remainder(modulus)
+                input_residues = torch.arange(modulus, device=flat.device)
+                lookup = coefficients_by_residue[
+                    (row_keys[:, None] + input_residues[None, :]).remainder(modulus)
+                ]
+                out = out + moments.squeeze(-1) @ lookup.transpose(0, 1)
+            else:
+                output_basis = self.out_basis.to(dtype=work_dtype)
+                output_keys = torch.stack([
+                    (equation.residue - support_coefficients[0] * self.out_integer).remainder(modulus)
+                    for equation in group
+                ])
+                selected = moments.index_select(1, output_keys.reshape(-1)).reshape(
+                    work.shape[0], len(group), self.out_features, -1
+                )
+                coefficient_stack = torch.stack([
+                    equation.coefficient_matrix.to(dtype=work_dtype)
+                    for equation in group
+                ])
+                out = out + torch.einsum(
+                    "beom,eam,oa->bo", selected,
+                    coefficient_stack, output_basis,
+                )
         if self.residual_dense.numel():
             out = out + F.linear(work, self.residual_dense.reshape(self.out_features, self.in_features).to(dtype=work_dtype))
         elif self.residual_values.numel():
