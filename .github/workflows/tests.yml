@@ -1,5 +1,10 @@
 name: tests
 
+# Keep validation runs serialized; a newer commit supersedes obsolete runs.
+concurrency:
+  group: morph-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
