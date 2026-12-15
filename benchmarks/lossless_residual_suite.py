@@ -152,11 +152,11 @@ def main():
             layer2, rep2 = decompose_equation_table(w2, degree_out=4, degree_in=4)
             dense2 = layer2.dense_weight().detach().reshape_as(cube)
             dense2._morph_representation_bytes = rep2.representation_parameters * cube.element_size()
-            candidates.append(run_candidate("2d_coordinate_d4", layer2, dense2, x, cube, dense_ms, args.repeats))
+            candidates.append(run_candidate("2d_coordinate_d4", lambda inp: layer2(inp.reshape(inp.shape[0], -1)), dense2, x, cube, dense_ms, args.repeats))
 
             # Truncated low-rank factorization on the same matrix.
             u, s, vh = lowrank_factors(w2, rank=8)
-            approx = (u * s.unsqueeze(0)) @ vh
+            approx = (u * s.unsqueeze(0)) @ vh.T
             approx3 = approx.reshape_as(cube)
             approx3._morph_representation_bytes = (u.numel()+s.numel()+vh.numel()) * cube.element_size()
             def lowrank_forward(inp):
