@@ -100,3 +100,22 @@ def test_3d_full_basis_recovers_arbitrary_small_cube():
     expected = torch.einsum("...ij,oij->...o", probe, cube)
     assert report.relative_frobenius_error < 1e-9
     assert torch.allclose(layer(probe), expected, atol=1e-8, rtol=1e-8)
+
+
+def test_3d_equation_cube_direct_gemm_path_supports_multiple_leading_dimensions():
+    torch.manual_seed(107)
+    cube = torch.randn(7, 5, 4, dtype=torch.float64)
+    bias = torch.randn(7, dtype=torch.float64)
+    layer, _ = decompose_equation_cube(cube, degree_x=6, degree_y=4, degree_w=3, bias=bias)
+    x = torch.randn(2, 3, 5, 4, dtype=torch.float64)
+    expected = torch.einsum("...ij,oij->...o", x, cube) + bias
+    assert torch.allclose(layer(x), expected, atol=1e-8, rtol=1e-8)
+
+
+def test_3d_equation_cube_unbatched_input():
+    torch.manual_seed(108)
+    cube = torch.randn(6, 4, 3, dtype=torch.float64)
+    layer, _ = decompose_equation_cube(cube, degree_x=5, degree_y=3, degree_w=2)
+    x = torch.randn(4, 3, dtype=torch.float64)
+    expected = torch.einsum("ij,oij->o", x, cube)
+    assert torch.allclose(layer(x), expected, atol=1e-8, rtol=1e-8)
