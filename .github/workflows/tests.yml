@@ -20,3 +20,4 @@ jobs:
       - run: pytest -q
       - run: PYTHONPATH=src python benchmarks/equation_cover_benchmark.py --out 2048 --in-y 32 --in-z 64 --repeats 5
       - run: PYTHONPATH=src python benchmarks/multi_equation_stress.py
+      - run: PYTHONPATH=src python benchmarks/polynomial_equation_stress.py
