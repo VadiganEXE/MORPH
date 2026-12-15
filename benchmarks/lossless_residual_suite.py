@@ -180,14 +180,16 @@ def main():
             candidates.append(run_candidate("2d_coordinate_d4", lambda inp: layer2(inp.reshape(inp.shape[0], -1)), dense2, rep2.representation_parameters * cube.element_size(), x, cube, dense_ms, args.repeats))
 
             # Truncated low-rank factorization on the same matrix.
-            u, s, vh = lowrank_factors(w2, rank=8)
-            approx = (u * s.unsqueeze(0)) @ vh.T
+            u, s, v = lowrank_factors(w2, rank=8)
+            # torch.svd_lowrank returns V as [in_features, rank], not Vh.
+            # A ~= U @ diag(S) @ V.T; input projection is X @ V.
+            approx = (u * s.unsqueeze(0)) @ v.T
             approx3 = approx.reshape_as(cube)
-            approx3._morph_representation_bytes = (u.numel()+s.numel()+vh.numel()) * cube.element_size()
+            svd_bytes = (u.numel() + s.numel() + v.numel()) * cube.element_size()
             def lowrank_forward(inp):
-                z = (inp.reshape(inp.shape[0], -1) @ vh.T) * s
+                z = (inp.reshape(inp.shape[0], -1) @ v) * s
                 return z @ u.T
-            candidates.append(run_candidate("low_rank_svd_r8", lowrank_forward, approx3, (u.numel()+s.numel()+vh.numel()) * cube.element_size(), x, cube, dense_ms, args.repeats))
+            candidates.append(run_candidate("low_rank_svd_r8", lowrank_forward, approx3, svd_bytes, x, cube, dense_ms, args.repeats))
 
             # Select the fastest lossless composite; all candidates retain full residual.
             best = min(candidates, key=lambda r: r["composite_ms"])
