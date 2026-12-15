@@ -55,6 +55,14 @@ def run_case(name, weight, planted_count):
         "shape": list(weight.shape),
         "planted_equations": planted_count,
         "discovered_equations": report.equation_count,
+        "discovered_support_families": {
+            str(key): sum(1 for m, item_support, _, _ in operator._equation_metadata if (m, item_support) == key)
+            for key in sorted({(m, item_support) for m, item_support, _, _ in operator._equation_metadata})
+        },
+        "discovered_residues": {
+            str(key): sorted({residue for m, item_support, residue, _ in operator._equation_metadata if (m, item_support) == key})
+            for key in sorted({(m, item_support) for m, item_support, _, _ in operator._equation_metadata})
+        },
         "represented_fraction": report.represented_fraction,
         "residual_fraction": report.residual_fraction,
         "original_bytes": report.original_bytes,
