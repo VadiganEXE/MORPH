@@ -163,8 +163,8 @@ class EquationCoverLinear(nn.Module):
             _design(out_coords, out_powers) if out_powers else torch.empty((self.out_features, 0), dtype=dtype),
         )
         if equation_list:
-            self.register_buffer("input_integer", _integer_coordinates(input_shape, device=torch.device("cpu")))
-            self.register_buffer("out_integer", torch.arange(shape[0], dtype=torch.long))
+            self.register_buffer("input_integer", _integer_coordinates(input_shape, device=torch.device("cpu")).to(torch.int32))
+            self.register_buffer("out_integer", torch.arange(shape[0], dtype=torch.int32))
         else:
             self.register_buffer("input_integer", torch.empty((0, len(input_shape)), dtype=torch.long))
             self.register_buffer("out_integer", torch.empty((0,), dtype=torch.long))
@@ -178,7 +178,7 @@ class EquationCoverLinear(nn.Module):
             ).append(index)
         self._evaluation_groups = []
         for group_index, ((modulus, support_coefficients), equation_indices) in enumerate(grouped_indices.items()):
-            input_key = torch.zeros(self.in_features, dtype=torch.long)
+            input_key = torch.zeros(self.in_features, dtype=torch.int32)
             for axis, coefficient in enumerate(support_coefficients[1:]):
                 input_key += coefficient * self.input_integer[:, axis]
             input_key.remainder_(modulus)
@@ -659,12 +659,17 @@ def fit_equation_cover(
         if key not in seen_storages:
             seen_storages.add(key)
             runtime_buffer_bytes += storage.nbytes()
-    equation_metadata_bytes = sum(
-        8 * (
-            len(e.support_coefficients) + 2
-            + sum(len(power) for power in e.powers)
-        )
-        for e in equations
+    # Serialize support-family metadata once, residues once per equation,
+    # and the shared polynomial exponent table once for the whole operator.
+    unique_families = {
+        (equation.modulus, equation.support_coefficients)
+        for equation in equations
+    }
+    shared_powers = equations[0].powers if equations else ()
+    equation_metadata_bytes = (
+        sum(8 * (1 + len(support)) for _, support in unique_families)
+        + 8 * len(equations)
+        + 8 * (len(shared_powers) + sum(len(power) for power in shared_powers))
     )
     original_bytes = weight.numel() * weight.element_size()
     represented_bytes = runtime_buffer_bytes + equation_metadata_bytes
