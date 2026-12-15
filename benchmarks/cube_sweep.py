@@ -97,6 +97,8 @@ def main() -> None:
                     "stored_value_ratio": report.parameter_ratio,
                     "equation_values": report.representation_parameters,
                     "dense_values": report.original_parameters,
+                    "equation_bytes": report.representation_parameters * cube.element_size(),
+                    "dense_bytes": cube.numel() * cube.element_size(),
                     "residual_l2_fraction": float(residual.norm() / cube.norm().clamp_min(1e-30)),
                 }
                 for fraction in args.residual_fractions:
@@ -123,9 +125,18 @@ def main() -> None:
                     )
                     hybrid_output = hybrid()
                     hybrid_error = float((hybrid_output-reference).norm() / reference.norm().clamp_min(1e-30))
+                    residual_bytes = (
+                        sparse.indices().numel() * sparse.indices().element_size()
+                        + sparse.values().numel() * sparse.values().element_size()
+                    )
+                    equation_bytes = report.representation_parameters * cube.element_size()
+                    dense_bytes = cube.numel() * cube.element_size()
                     row[f"sparse_residual_{fraction:g}"] = {
                         "nnz": int(sparse._nnz()),
-                        "stored_values": int(report.representation_parameters + sparse._nnz()*3),
+                        "stored_scalar_slots": int(report.representation_parameters + sparse._nnz()*3),
+                        "residual_bytes": int(residual_bytes),
+                        "total_representation_bytes": int(equation_bytes + residual_bytes),
+                        "compression_ratio_bytes": float(dense_bytes / max(equation_bytes + residual_bytes, 1)),
                         "latency_ms": hybrid_ms,
                         "speedup": dense_ms / hybrid_ms,
                         "relative_output_error": hybrid_error,
