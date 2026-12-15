@@ -14,7 +14,7 @@ The target is not merely fewer stored parameters. The target is lower measured e
 - **Monarch:** `M = P L P^T R`, with two block-diagonal factors and a perfect-shuffle permutation. Dense-to-Monarch projection uses the analytical per-block rank-1 SVD solution from Dao et al. (2022).
 - **Butterfly:** a product of `log2(n)` stages of pairwise 2x2 mixes. Dense-to-butterfly projection currently uses Adam fitting and is therefore iterative/nonconvex.
 
-The coordinate, Monarch, and butterfly methods are research candidates, not claims that arbitrary neural-network weights are compressible. Random dense controls are included because structured synthetic examples alone would be misleading.
+The coordinate, Monarch, and butterfly methods are research candidates, not claims that arbitrary neural-network weights are compressible. Random dense controls are included because structured synthetic examples alone would be misleading. The 3-D cube fitter uses separable per-axis projections rather than a full tensor-product design matrix; validation reconstruction materializes only the output cube.
 
 ## Install and test
 
@@ -31,6 +31,13 @@ Coordinate candidates:
 
 ```bash
 PYTHONPATH=src python benchmarks/coordinate_synthetic.py --repeats 100
+
+3-D equation block-size / polynomial-degree / sparse-residual sweep:
+
+```bash
+PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 16 24 32 48 64 96 --degrees 1 2 3 4 6 8 --kinds smooth mixed random --batch 4
+PYTHONPATH=src python benchmarks/cube_sweep.py --device cuda --sizes 32 64 96 128 --degrees 1 2 3 4 6 8
+```
 ```
 
 Monarch, butterfly, Kronecker, and dense execution:
