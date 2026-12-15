@@ -139,7 +139,7 @@ def decompose_kronecker(
     original_params = weight.numel() + (bias.numel() if bias is not None else 0)
     # One input vector: each term applies two small matrix contractions.
     base_macs = weight.shape[0] * weight.shape[1]
-    factored_macs = chosen * (oa * ia * ob + oa * ob * ib)
+    factored_macs = chosen * (oa * ia * ib + oa * ob * ib)
     report = DecompositionReport(
         original_parameters=original_params,
         factor_parameters=factor_params,
