@@ -37,6 +37,9 @@ def corrupt_sparse(signal, fraction=0.10):
 
 
 def run_case(name, weight, planted_count):
+    input_before = weight.clone()
+    input_std = float(weight.std())
+    input_max_abs = float(weight.abs().max())
     start = time.perf_counter()
     operator, report = fit_equation_cover(
         weight,
@@ -55,6 +58,9 @@ def run_case(name, weight, planted_count):
         "case": name,
         "shape": list(weight.shape),
         "planted_equations": planted_count,
+        "input_std": input_std,
+        "input_max_abs": input_max_abs,
+        "input_mutation_max": float((weight - input_before).abs().max()),
         "discovered_equations": report.equation_count,
         "discovered_support_families": {
             str(key): sum(1 for m, item_support, _, _ in operator._equation_metadata if (m, item_support) == key)
@@ -71,6 +77,7 @@ def run_case(name, weight, planted_count):
         "storage_ratio": report.storage_ratio,
         "fit_seconds": fit_seconds,
         "max_weight_error": float((reconstructed - weight).abs().max()),
+        "residual_max_abs": float((reconstructed - weight).abs().max()),
         "relative_weight_error": float((reconstructed - weight).norm() / weight.norm().clamp_min(1e-12)),
         "max_output_error": float((actual - expected).abs().max()),
         "relative_output_error": float((actual - expected).norm() / expected.norm().clamp_min(1e-12)),
@@ -159,6 +166,12 @@ def main():
         "equation_families": [
             "affine polynomial on (row + k*column) mod 16, k=1..4",
         ],
+        "corruption_diagnostics": {
+            "broad_corruption_count": int(torch.count_nonzero(broad_sparse - broad)),
+            "broad_corruption_max": float((broad_sparse - broad).abs().max()),
+            "large_corruption_count": int(torch.count_nonzero(large_sparse - large)),
+            "large_corruption_max": float((large_sparse - large).abs().max()),
+        },
         "broad_signal_diagnostics": candidate_diagnostics(broad),
         "results": results,
     }, indent=2))
