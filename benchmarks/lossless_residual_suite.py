@@ -88,8 +88,10 @@ def timed(fn, repeats):
 
 def lowrank_factors(w: torch.Tensor, rank: int = 8):
     # Randomized truncated SVD; factors reproduce the rank-r approximation.
-    u, s, vh = torch.svd_lowrank(w, q=rank, niter=2)
-    return u.contiguous(), s.contiguous(), vh.contiguous()
+    # CPU QR (geqrf) does not support FP16. Compute randomized factors in FP32,
+    # then store them at the benchmark's FP16 representation width.
+    u, s, vh = torch.svd_lowrank(w.to(torch.float32), q=rank, niter=2)
+    return u.to(torch.float16).contiguous(), s.to(torch.float16).contiguous(), vh.to(torch.float16).contiguous()
 
 
 def run_candidate(name, represented_forward, represented_weight, representation_bytes, x, w, dense_ms, repeats):
