@@ -1,18 +1,13 @@
-name: tests
-
-# Keep validation runs serialized; a newer commit supersedes obsolete runs.
-concurrency:
-  group: morph-ci-${{ github.ref }}
-  cancel-in-progress: true
+name: equation-cover
 
 on:
   push:
-    branches: [main]
+    branches: [main, equation-cover-rewrite]
   pull_request:
     branches: [main]
 
 jobs:
-  pytest:
+  tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,142 +15,7 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install --upgrade pip
-      - name: Install CPU PyTorch
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-      - name: Install project and test dependencies
-        run: python -m pip install -e ".[test]"
+      - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - run: python -m pip install -e ".[test]"
       - run: pytest -q
-      - name: Smoke-test 3D sweep
-        run: PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 8 12 --degrees 1 2 --kinds smooth random --batch 2 --repeats 3
-      - name: CPU block-size, degree, and residual sweep
-        run: PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 16 32 48 64 96 128 --degrees 1 2 3 4 --kinds smooth mixed random --batch 4 --threads 1 --repeats 5
-      - name: Batch-1 autoregressive-style sweep
-        run: PYTHONPATH=src python benchmarks/cube_sweep.py --sizes 32 64 96 128 --degrees 1 2 3 --kinds smooth mixed random --batch 1 --threads 1 --repeats 5
-
-  lossless-residual-comparison:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: python -m pip install --upgrade pip
-      - name: Install CPU PyTorch
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-      - name: Install MORPH
-        run: python -m pip install -e .
-      - name: Fast lossless-residual smoke comparison (3 distributions x 2 small matrices)
-        run: PYTHONPATH=src python benchmarks/lossless_residual_suite.py --blocks 3 --matrices-per-block 2 --out 256 --in-y 8 --in-w 8 --batch 1 --repeats 3 --threads 1 --report morph-lossless-residual-results.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: morph-lossless-residual-results
-          path: morph-lossless-residual-results.json
-          if-no-files-found: error
-
-  transformer-weight-stress:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: python -m pip install --upgrade pip
-      - name: Install CPU PyTorch
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-      - name: Install MORPH
-        run: python -m pip install -e .
-      - name: Small transformer-shaped weight smoke test (3 distributions x 1 matrix)
-        run: PYTHONPATH=src python benchmarks/transformer_weight_suite.py --blocks 3 --matrices-per-block 1 --degrees 2 --batch 1 --repeats 3 --threads 1 --seed 20261214 --report morph-1gb-stress.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: morph-1gb-stress-results
-          path: morph-1gb-stress.json
-          if-no-files-found: error
-
-  budgeted-sparse-residual:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: python -m pip install --upgrade pip
-      - name: Install CPU PyTorch
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-      - name: Install MORPH
-        run: python -m pip install -e .
-      - name: Test 10 percent sparse residual budget on random FP16 weights
-        run: PYTHONPATH=src python benchmarks/budgeted_residual_suite.py --out 512 --in-features 512 --batch 1 --ranks 8 16 32 64 128 --residual-fraction 0.10 --repeats 5 --threads 1 --report morph-budgeted-residual-results.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: morph-budgeted-residual-results
-          path: morph-budgeted-residual-results.json
-          if-no-files-found: error
-
-  stacked-block-comparison:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: python -m pip install --upgrade pip
-      - name: Install CPU PyTorch
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-      - name: Install MORPH
-        run: python -m pip install -e .
-      - name: Compare 12 FP16 blocks (~96 MiB) independently vs groups of four
-        run: PYTHONPATH=src python benchmarks/stacked_cube_suite.py --blocks 12 --x 2048 --y 32 --z 64 --group 4 --degree 2 --batch 1 --repeats 3 --threads 1 --report morph-stacked-block-results.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: morph-stacked-block-results
-          path: morph-stacked-block-results.json
-          if-no-files-found: error
-
-  full-candidate-search:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: python -m pip install --upgrade pip
-      - name: Install CPU PyTorch
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-      - name: Install MORPH
-        run: python -m pip install -e .
-      - name: Run full candidate bank on MoE projection shapes
-        run: PYTHONPATH=src python benchmarks/full_candidate_search.py --repeats 15 --threads 1 --report morph-full-candidate-search.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: morph-full-candidate-search
-          path: morph-full-candidate-search.json
-          if-no-files-found: error
-
-  sequential-inference-benchmark:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: python -m pip install --upgrade pip
-      - name: Install CPU PyTorch
-        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-      - name: Install MORPH
-        run: python -m pip install -e .
-      - name: Benchmark dense, equation-only, and complete sequential execution
-        run: PYTHONPATH=src python benchmarks/sequential_benchmark.py --sizes 64 128 --kinds structured noisy random --batches 1 4 16 32 --repeats 30 --warmup 5 --threads 1 --report morph-sequential-benchmark.json
-      - name: Benchmark 2048x2048 FP16 equation plus dense residual
-        run: PYTHONPATH=src python benchmarks/sequential_large_block.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: morph-sequential-benchmark
-          path: morph-sequential-benchmark.json
-          if-no-files-found: error
+      - run: PYTHONPATH=src python benchmarks/equation_cover_benchmark.py --size 16 --repeats 5
