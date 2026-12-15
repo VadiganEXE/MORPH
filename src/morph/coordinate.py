@@ -151,7 +151,10 @@ class EquationCubeLinear(nn.Module):
         coefficient_cube[2:, :2, 2:] = coeffs["face_y"].permute(1, 0, 2)
         coefficient_cube[2:, 2:, :2] = coeffs["face_w"].permute(1, 2, 0)
         coefficient_cube[2:, 2:, 2:] = coeffs["volume"]
-        self.register_buffer("coefficient_cube", coefficient_cube.contiguous())
+        self.register_buffer("basis_x", torch.cat((self.lx, self.qx), dim=1).contiguous())
+        self.register_buffer("basis_y", torch.cat((self.ly, self.qy), dim=1).contiguous())
+        self.register_buffer("basis_w", torch.cat((self.lw, self.qw), dim=1).contiguous())
+        self.register_buffer("coefficient_matrix", coefficient_cube.flatten(start_dim=1).contiguous())
         if bias is None:
             self.register_parameter("bias", None)
         else:
@@ -169,14 +172,10 @@ class EquationCubeLinear(nn.Module):
         # Contract the input plane into equation coordinates, apply the compact
         # coefficient tensor, then project back to output coordinates. This
         # replaces many small einsums with a short sequence of batched GEMMs.
-        basis_x = torch.cat((self.lx, self.qx), dim=1)
-        basis_y = torch.cat((self.ly, self.qy), dim=1)
-        basis_w = torch.cat((self.lw, self.qw), dim=1)
-        projected = torch.matmul(basis_y.T, x)
-        projected = torch.matmul(projected, basis_w)
-        coefficient_matrix = self.coefficient_cube.flatten(start_dim=1)
-        hidden = torch.matmul(projected.flatten(start_dim=-2), coefficient_matrix.T)
-        return torch.matmul(hidden, basis_x.T)
+        projected = torch.matmul(self.basis_y.T, x)
+        projected = torch.matmul(projected, self.basis_w)
+        hidden = torch.matmul(projected.flatten(start_dim=-2), self.coefficient_matrix.T)
+        return torch.matmul(hidden, self.basis_x.T)
 
     def forward(self, x: Tensor) -> Tensor:
         y = self._terms(x)
@@ -184,10 +183,13 @@ class EquationCubeLinear(nn.Module):
 
     def dense_cube(self) -> Tensor:
         """Materialize [out, input_y, input_w] only for validation/export."""
-        bx = torch.cat((self.lx, self.qx), dim=1)
-        by = torch.cat((self.ly, self.qy), dim=1)
-        bw = torch.cat((self.lw, self.qw), dim=1)
-        return torch.einsum("ia,jb,kc,abc->ijk", bx, by, bw, self.coefficient_cube)
+        coefficients = self.coefficient_matrix.reshape(
+            self.basis_x.shape[1], self.basis_y.shape[1], self.basis_w.shape[1]
+        )
+        return torch.einsum(
+            "ia,jb,kc,abc->ijk",
+            self.basis_x, self.basis_y, self.basis_w, coefficients
+        )
 
 
 def _split_cube_coefficients(coefficients: Tensor, qx: int, qy: int, qw: int) -> dict[str, Tensor]:
