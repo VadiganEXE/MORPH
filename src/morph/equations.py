@@ -651,7 +651,7 @@ def fit_equation_cover(
         shape, equations, nz, values, dtype=weight.dtype,
         residual_dense=dense_fallback,
     )
-    equation_parameters = sum(module.coefficient_matrix.numel() for module in model.equations)
+    equation_parameters = sum(module.coefficients.numel() for module in model.equations)
     seen_storages: set[tuple[int, int]] = set()
     runtime_buffer_bytes = 0
     for tensor in model.buffers():
