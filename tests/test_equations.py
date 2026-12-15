@@ -53,3 +53,39 @@ def test_invalid_tensor_rank_rejected():
         assert "matrix or 3-D cube" in str(exc)
     else:
         raise AssertionError("rank-4 tensor should be rejected")
+
+
+
+def test_sparse_residual_keeps_only_unexplained_entries():
+    i, j, k = torch.meshgrid(
+        torch.arange(8), torch.arange(8), torch.arange(8), indexing="ij"
+    )
+    weight = torch.where((i + j + k) % 2 == 0, 3.0, 5.0).float()
+    weight[0, 0, 0] = 4.0
+    weight[0, 0, 2] = 2.0
+    operator, report = fit_equation_cover(
+        weight, degree=0, moduli=(2,), max_equations=4,
+        target_residual_fraction=0.01,
+    )
+    assert report.equation_count == 2
+    assert report.residual_values == 2
+    assert operator.residual_values.numel() == 2
+    assert operator.residual_dense.numel() == 0
+    assert torch.equal(operator.dense_weight(), weight)
+
+
+def test_fp16_equation_forward():
+    i, j, k = torch.meshgrid(
+        torch.arange(8), torch.arange(8), torch.arange(8), indexing="ij"
+    )
+    weight = torch.where((i + j + k) % 2 == 0, 3.0, 5.0).half()
+    operator, report = fit_equation_cover(
+        weight, degree=0, moduli=(2,), max_equations=4,
+        target_residual_fraction=0.0,
+    )
+    x = torch.randn(2, 64).half()
+    expected = F.linear(x, weight.reshape(8, 64))
+    actual = operator(x)
+    assert report.residual_values == 0
+    assert torch.equal(operator.dense_weight(), weight)
+    assert torch.allclose(actual, expected, atol=1e-2, rtol=1e-2)
