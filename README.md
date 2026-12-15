@@ -51,6 +51,15 @@ PYTHONPATH=src python benchmarks/structured_benchmark.py --device cuda --sizes 2
 
 The benchmark reports decomposition time separately from direct inference latency, relative output error, and parameter ratio. See [structured experiment results](docs/structured_results.md) for the first measured Monarch/Butterfly CPU comparison and limitations. CPU microbenchmarks are diagnostic only; they do not establish GPU speedups or pretrained-model results. Monarch currently requires square widths `n=m^2`; butterfly currently requires power-of-two square widths. Rectangular transformer projections and padding policies remain unimplemented.
 
+
+Transformer-shaped stress test (ten approximately 100 MB blocks, six 2048x2048 matrices per block, batch-1 inference, multiple weight distributions):
+
+```bash
+PYTHONPATH=src python benchmarks/transformer_weight_suite.py --blocks 10 --matrices-per-block 6 --degrees 2 4 --batch 1 --repeats 8 --threads 1 --report morph-1gb-stress.json
+```
+
+This suite generates about 1.006 GB of FP32 test weights across ten distinct synthetic distributions and evaluates each matrix as a real 2048x2048 linear projection reshaped to the equation engine's [2048, 32, 64] input/output axes. It includes Gaussian, truncated Gaussian, heavy-tailed, outlier-mixture, low-rank-plus-noise, separable-polynomial, noisy separable, axis-correlated, block-structured, and sparse-mixture controls. These are synthetic stress controls, not downloaded Qwen weights. The CI workflow uploads the JSON report as `morph-1gb-stress-results`. Real SafeTensors validation remains the next acceptance gate.
+
 ## Important distinctions
 
 - Exact recovery of a deliberately structured synthetic tensor proves implementation correctness for that structure, not compressibility of arbitrary model weights.
