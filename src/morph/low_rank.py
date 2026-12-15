@@ -142,7 +142,10 @@ class LowRankResidualLinear(nn.Module):
         offset += right_size
         bitmap = torch.frombuffer(bytearray(payload[offset:offset + bitmap_size]), dtype=torch.uint8).clone()
         offset += bitmap_size
-        values = torch.frombuffer(bytearray(payload[offset:offset + values_size]), dtype=torch.float32).clone()
+        values = (
+            torch.frombuffer(bytearray(payload[offset:offset + values_size]), dtype=torch.float32).clone()
+            if residual_count else torch.empty((0,), dtype=torch.float32)
+        )
         bit_positions = torch.arange(8, dtype=torch.uint8)
         selected = ((bitmap[:, None] >> bit_positions[None, :]) & 1).reshape(-1).to(torch.bool)
         indices = torch.nonzero(selected, as_tuple=False).reshape(-1)
