@@ -52,7 +52,7 @@ def _normal(shape: tuple[int, ...], g: torch.Generator) -> torch.Tensor:
 
 
 def make_weight(kind: str, seed: int) -> torch.Tensor:
-    """Return one [2048, 2048] synthetic transformer-shaped matrix."""
+    """Return one synthetic [2048, 32, 64] view of a 2048x2048 matrix."""
     g = _generator(seed)
     shape = (OUT, IN_Y, IN_W)
 
