@@ -56,7 +56,7 @@ class LowRankResidualLinear(nn.Module):
         self.register_buffer("left", left.contiguous())
         self.register_buffer("right", right.contiguous())
         self.register_buffer("residual_indices", residual_indices.to(torch.int32).contiguous())
-        self.register_buffer("residual_values", residual_values.to(left.dtype).contiguous())
+        self.register_buffer("residual_values", residual_values.to(torch.float32).contiguous())
 
     def forward(self, x: Tensor) -> Tensor:
         if x.shape[-1] != self.in_features:
@@ -78,7 +78,7 @@ class LowRankResidualLinear(nn.Module):
 
     def dense_weight(self) -> Tensor:
         """Validation-only reconstruction."""
-        weight = self.left @ self.right
+        weight = self.left.to(torch.float32) @ self.right.to(torch.float32)
         if self.residual_indices.numel():
             weight = weight.clone()
             flat = weight.reshape(-1)
@@ -138,7 +138,7 @@ def fit_low_rank_residual(
     count = math.floor(source.numel() * residual_fraction)
     if count:
         indices = torch.topk(residual.abs().reshape(-1), count, sorted=False).indices
-        values = residual.reshape(-1).index_select(0, indices).to(source.dtype)
+        values = residual.reshape(-1).index_select(0, indices).to(torch.float32)
     else:
         indices = torch.empty((0,), device=source.device, dtype=torch.long)
         values = torch.empty((0,), device=source.device, dtype=source.dtype)
@@ -149,7 +149,7 @@ def fit_low_rank_residual(
     original_bytes = source.numel() * source.element_size()
     factor_bytes = left.numel() * left.element_size() + right.numel() * right.element_size()
     bitmap_bytes = (source.numel() + 7) // 8 if count else 0
-    residual_value_bytes = values.numel() * values.element_size()
+    residual_value_bytes = values.numel() * 4
     encoded_bytes = factor_bytes + bitmap_bytes + residual_value_bytes
     report = LowRankReport(
         shape=tuple(source.shape),
