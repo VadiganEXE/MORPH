@@ -1,0 +1,209 @@
+"""Greedy sequential fitting with independently selected equation families.
+
+Each stage is fitted to the current residual, not to the original tensor.
+All fitting and residual arithmetic use float64 on CPU. Stored stage tensors
+remain float64 so later residuals are not contaminated by FP16 rounding.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import time
+from typing import Callable
+
+import torch
+from torch import Tensor, nn
+import torch.nn.functional as F
+
+from .coordinate import EquationTableLinear, decompose_equation_table
+from .kron import KroneckerLinear, decompose_kronecker
+
+
+@dataclass(frozen=True)
+class StageReport:
+    index: int
+    method: str
+    parameters: int
+    relative_residual_before: float
+    relative_residual_after: float
+    fit_seconds: float
+
+
+@dataclass(frozen=True)
+class SequentialReport:
+    original_parameters: int
+    equation_parameters: int
+    residual_parameters: int
+    relative_reconstruction_error: float
+    stages: tuple[StageReport, ...]
+    fit_seconds: float
+
+    @property
+    def total_parameters(self) -> int:
+        return self.equation_parameters + self.residual_parameters
+
+    @property
+    def parameter_ratio(self) -> float:
+        return self.original_parameters / max(self.total_parameters, 1)
+
+
+class SequentialEquationLinear(nn.Module):
+    """Sum independently fitted equation layers plus an optional dense residual."""
+
+    def __init__(self, stages: list[nn.Module], residual: Tensor, bias: Tensor | None = None):
+        super().__init__()
+        self.stages = nn.ModuleList(stages)
+        self.register_buffer("residual", residual.detach().contiguous())
+        self.register_buffer("bias", None if bias is None else bias.detach().contiguous())
+        self.in_features = residual.shape[1]
+        self.out_features = residual.shape[0]
+
+    def forward(self, x: Tensor) -> Tensor:
+        if x.shape[-1] != self.in_features:
+            raise ValueError(f"expected last dimension {self.in_features}, got {x.shape[-1]}")
+        # Stage factors are float64 to preserve the residual chain. Accumulate in
+        # float64, then return the caller's dtype. Residual execution is dense.
+        work = x.to(dtype=torch.float64)
+        out = torch.zeros((*x.shape[:-1], self.out_features), device=x.device, dtype=torch.float64)
+        for stage in self.stages:
+            out = out + stage(work)
+        if self.residual.numel() and torch.count_nonzero(self.residual).item():
+            out = out + F.linear(work, self.residual)
+        if self.bias is not None:
+            out = out + self.bias
+        return out.to(dtype=x.dtype)
+
+    def represented_weight(self) -> Tensor:
+        result = torch.zeros_like(self.residual, dtype=torch.float64)
+        for stage in self.stages:
+            result = result + stage.dense_weight().to(device=result.device, dtype=torch.float64)
+        return result + self.residual.to(dtype=torch.float64)
+
+
+def _factor_pairs(n: int) -> list[tuple[int, int]]:
+    pairs = []
+    for a in range(2, n + 1):
+        if n % a == 0:
+            b = n // a
+            if a <= b:
+                pairs.append((a, b))
+    return pairs
+
+
+def _candidate_fits(weight: Tensor, max_degree: int, max_kron_terms: int):
+    """Yield independently fitted candidate representations for this residual."""
+    rows, cols = weight.shape
+    for dout in range(max_degree + 1):
+        for din in range(max_degree + 1):
+            try:
+                layer, _ = decompose_equation_table(
+                    weight, degree_out=dout, degree_in=din
+                )
+                layer = layer.to(device=weight.device, dtype=torch.float64)
+                yield f"equation_table(dout={dout},din={din})", layer
+            except (RuntimeError, ValueError):
+                continue
+
+    for out_a, out_b in _factor_pairs(rows):
+        for in_a, in_b in _factor_pairs(cols):
+            try:
+                layer, _ = decompose_kronecker(
+                    weight, (out_a, out_b), (in_a, in_b),
+                    max_relative_error=0.0, max_terms=max_kron_terms,
+                )
+                layer = layer.to(device=weight.device, dtype=torch.float64)
+                yield f"kronecker(out={out_a}x{out_b},in={in_a}x{in_b})", layer
+            except (RuntimeError, ValueError):
+                continue
+
+
+def decompose_sequential(
+    weight: Tensor,
+    *,
+    max_stages: int = 3,
+    max_degree: int = 4,
+    max_kron_terms: int = 8,
+    min_relative_improvement: float = 1e-4,
+    target_relative_error: float = 0.0,
+    keep_dense_residual: bool = True,
+    bias: Tensor | None = None,
+) -> tuple[SequentialEquationLinear, SequentialReport]:
+    """Fit a fresh best equation to each successive residual.
+
+    Selection maximizes residual-energy reduction per added parameter, subject
+    to each stage using fewer parameters than the current residual matrix.
+    Candidate equation families and parameters are re-searched at every stage.
+    """
+    if weight.ndim != 2 or not weight.is_floating_point():
+        raise ValueError("weight must be a floating-point 2-D matrix")
+    if max_stages < 0 or max_degree < 0 or max_kron_terms < 1:
+        raise ValueError("max_stages/max_degree must be non-negative and max_kron_terms positive")
+    if not 0 <= min_relative_improvement < 1 or not 0 <= target_relative_error < 1:
+        raise ValueError("error thresholds must be in [0, 1)")
+    if bias is not None and bias.shape != (weight.shape[0],):
+        raise ValueError("bias must have shape [out_features]")
+
+    started = time.perf_counter()
+    original_dtype = weight.dtype
+    target = weight.detach().to(device="cpu", dtype=torch.float64)
+    residual = target.clone()
+    initial_norm = torch.linalg.vector_norm(target).clamp_min(1e-30)
+    stages: list[nn.Module] = []
+    reports: list[StageReport] = []
+    equation_parameters = 0
+
+    for index in range(max_stages):
+        before = float(torch.linalg.vector_norm(residual) / initial_norm)
+        if before <= target_relative_error:
+            break
+        best = None
+        best_gain_per_parameter = 0.0
+        fit_started = time.perf_counter()
+        for method, layer in _candidate_fits(residual, max_degree, max_kron_terms):
+            params = sum(t.numel() for t in layer.buffers()) + sum(
+                p.numel() for p in layer.parameters()
+            )
+            if params <= 0 or params >= residual.numel():
+                continue
+            represented = layer.dense_weight().to(device="cpu", dtype=torch.float64)
+            candidate_residual = residual - represented
+            after_norm = torch.linalg.vector_norm(candidate_residual)
+            reduction = max(0.0, float((torch.linalg.vector_norm(residual) - after_norm) /
+                                       initial_norm))
+            gain_per_parameter = reduction / params
+            if gain_per_parameter > best_gain_per_parameter:
+                best_gain_per_parameter = gain_per_parameter
+                best = (method, layer, params, candidate_residual, float(after_norm / initial_norm))
+        fit_seconds = time.perf_counter() - fit_started
+        if best is None:
+            break
+        method, layer, params, next_residual, after = best
+        if before - after < min_relative_improvement:
+            break
+        stages.append(layer)
+        reports.append(StageReport(index, method, params, before, after, fit_seconds))
+        equation_parameters += params
+        residual = next_residual
+        if after <= target_relative_error:
+            break
+
+    final_residual = residual if keep_dense_residual else torch.zeros_like(residual)
+    if not keep_dense_residual and torch.linalg.vector_norm(residual) / initial_norm > target_relative_error:
+        raise ValueError("final residual exceeds target_relative_error and keep_dense_residual=False")
+
+    model = SequentialEquationLinear(stages, final_residual, bias=bias)
+    reconstructed = model.represented_weight()
+    error = float(torch.linalg.vector_norm(target - reconstructed) / initial_norm)
+    residual_parameters = final_residual.numel() if keep_dense_residual else 0
+    original_parameters = weight.numel() + (bias.numel() if bias is not None else 0)
+    report = SequentialReport(
+        original_parameters=original_parameters,
+        equation_parameters=equation_parameters,
+        residual_parameters=residual_parameters,
+        relative_reconstruction_error=error,
+        stages=tuple(reports),
+        fit_seconds=time.perf_counter() - started,
+    )
+    # Preserve requested storage dtype only for the final residual. The model
+    # converts it to float64 for execution; error is measured before this cast.
+    model.residual = model.residual.to(dtype=original_dtype)
+    return model, report
