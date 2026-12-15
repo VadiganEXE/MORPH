@@ -40,7 +40,7 @@ PYTHONPATH=src python benchmarks/structured_benchmark.py --sizes 16 64 256 --bat
 PYTHONPATH=src python benchmarks/structured_benchmark.py --device cuda --sizes 256 1024 --batch 1
 ```
 
-The benchmark reports decomposition time separately from direct inference latency, relative output error, and parameter ratio. CPU microbenchmarks are diagnostic only; they do not establish GPU speedups or pretrained-model results. Monarch currently requires square widths `n=m^2`; butterfly currently requires power-of-two square widths. Rectangular transformer projections and padding policies remain unimplemented.
+The benchmark reports decomposition time separately from direct inference latency, relative output error, and parameter ratio. See [structured experiment results](docs/structured_results.md) for the first measured Monarch/Butterfly CPU comparison and limitations. CPU microbenchmarks are diagnostic only; they do not establish GPU speedups or pretrained-model results. Monarch currently requires square widths `n=m^2`; butterfly currently requires power-of-two square widths. Rectangular transformer projections and padding policies remain unimplemented.
 
 ## Important distinctions
 
