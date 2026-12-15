@@ -54,8 +54,10 @@ coordinates. The equation is evaluated in the source dtype and accepted only
 when it exactly removes at least one residual value. The greedy loop selects
 the equation with the highest exact-value removal per stored coefficient.
 
-The remaining values are stored as sparse coordinate/value pairs. The forward
-path evaluates equations by grouped input moments and adds the sparse residual;
+The remaining values are stored as sparse coordinate/value pairs when sparse;
+otherwise MORPH keeps a dense residual rather than paying excessive index
+storage. The forward path evaluates equations by grouped input moments and adds
+the residual;
 it does not materialize the original weight tensor.
 
 ## Important limitations
