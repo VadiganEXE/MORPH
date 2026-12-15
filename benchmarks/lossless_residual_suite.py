@@ -19,7 +19,7 @@ from morph.coordinate import decompose_equation_cube, decompose_equation_table
 OUT = 2048
 IN_Y = 32
 IN_W = 64
-MATRICES_PER_BLOCK = 6
+MATRICES_PER_BLOCK = 12
 KINDS = (
     "gaussian", "truncated_gaussian", "heavy_tailed", "outlier_mixture",
     "low_rank_plus_noise", "separable_polynomial", "separable_plus_noise",
@@ -72,7 +72,7 @@ def make_weight(kind: str, seed: int) -> torch.Tensor:
         w = torch.where(mask, normal(shape), torch.zeros(shape))
     else:
         raise ValueError(kind)
-    return (w / w.square().mean().sqrt().clamp_min(1e-12) * .02).contiguous()
+    return (w / w.square().mean().sqrt().clamp_min(1e-12) * .02).to(torch.float16).contiguous()
 
 
 def timed(fn, repeats):
@@ -109,6 +109,8 @@ def run_candidate(name, represented_forward, represented_weight, x, w, dense_ms,
         "composite_ms": composite_ms,
         "speedup": dense_ms / composite_ms,
         "relative_output_error": err,
+        "exact_weight_reconstruction": exact_weights,
+        "residual_dtype": "float16",
         "residual_bytes": residual_bytes,
         "representation_bytes": representation_bytes,
         "total_stored_bytes": total_bytes,
@@ -126,15 +128,15 @@ def main():
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--report", default="morph-lossless-residual-results.json")
     args = ap.parse_args()
-    if args.blocks != 10 or args.matrices_per_block != 6:
-        raise SystemExit("This controlled run requires exactly 10 blocks x 6 matrices.")
+    if args.blocks != 10 or args.matrices_per_block != 12:
+        raise SystemExit("This controlled run requires exactly 10 blocks x 12 FP16 matrices.")
     torch.set_num_threads(args.threads)
-    x = torch.randn(args.batch, IN_Y, IN_W)
+    x = torch.randn(args.batch, IN_Y, IN_W, dtype=torch.float16)
     results = []
     for bi, kind in enumerate(KINDS):
         block_rows = []
-        # A logical 100.66 MB block: six 2048x2048 FP32 matrices.
-        block = torch.stack([make_weight(kind, 20261214 + bi*1009 + mi) for mi in range(6)])
+        # A logical 100.66 MB block: twelve 2048x2048 FP16 matrices.
+        block = torch.stack([make_weight(kind, 20261214 + bi*1009 + mi) for mi in range(12)])
         for mi, cube in enumerate(block):
             w2 = cube.reshape(OUT, IN_Y*IN_W)
             dense = lambda: F.linear(x.reshape(args.batch, -1), w2)
@@ -176,11 +178,12 @@ def main():
     flattened = [c for r in results for c in r["candidates"]]
     bests = [next(c for c in r["candidates"] if c["method"] == r["best"]) for r in results]
     summary = {
-        "experiment": "same 10 x ~100MB blocks; 3D polynomial vs 2D coordinate vs rank-8 SVD",
+        "experiment": "same 10 x ~100MB FP16 blocks; 3D polynomial vs 2D coordinate vs rank-8 SVD",
         "synthetic_only": True,
-        "residual_policy": "full dense FP32 residual retained; no values discarded",
+        "residual_policy": "FP16 residual retained only when exact FP16 reconstruction succeeds; otherwise original FP16 tile fallback",
         "block_count": args.blocks,
         "matrices_per_block": args.matrices_per_block,
+        "weight_dtype": "float16",
         "total_original_bytes": sum(c["original_bytes"] for c in bests),
         "best_composite_speedup_geomean": float(torch.tensor([c["speedup"] for c in bests]).log().mean().exp()),
         "best_storage_reduction_geomean": float(torch.tensor([c["storage_reduction"] for c in bests]).log().mean().exp()),
