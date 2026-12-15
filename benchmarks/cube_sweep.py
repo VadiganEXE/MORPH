@@ -63,7 +63,8 @@ def main() -> None:
         for kind in args.kinds:
             cube = make_cube(n, kind, device, dtype)
             x = torch.randn(args.batch, n, n, device=device, dtype=dtype)
-            dense = lambda: torch.einsum("bij,oij->bo", x, cube)
+            x_flat = x.reshape(args.batch, n*n)
+            dense = lambda: torch.nn.functional.linear(x_flat, cube.reshape(n, n*n))
             dense_ms = timed(dense, device, 5, args.repeats)
             reference = dense()
             for degree in args.degrees:
@@ -79,7 +80,6 @@ def main() -> None:
                 equation_output = equation()
                 residual = cube - layer.dense_cube()
                 residual_flat = residual.reshape(n, n*n)
-                x_flat = x.reshape(args.batch, n*n)
                 base_error = float((equation_output-reference).norm() / reference.norm().clamp_min(1e-30))
                 row = {
                     "n": n, "kind": kind, "degree": degree, "batch": args.batch,
