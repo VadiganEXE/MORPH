@@ -73,3 +73,24 @@ jobs:
           name: morph-1gb-stress-results
           path: morph-1gb-stress.json
           if-no-files-found: error
+
+  stacked-block-comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip
+      - name: Install CPU PyTorch
+        run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - name: Install MORPH
+        run: python -m pip install -e .
+      - name: Compare 12 FP16 blocks (~96 MiB) independently vs groups of four
+        run: PYTHONPATH=src python benchmarks/stacked_cube_suite.py --blocks 12 --x 2048 --y 32 --z 64 --group 4 --degree 2 --batch 1 --repeats 3 --threads 1 --report morph-stacked-block-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morph-stacked-block-results
+          path: morph-stacked-block-results.json
+          if-no-files-found: error
