@@ -518,6 +518,7 @@ def fit_equation_cover(
     equations: list[Equation] = []
     candidate_count = 0
     active_families: set[tuple[int, tuple[int, ...]]] = set()
+    current_family: tuple[int, tuple[int, ...]] | None = None
     selected_support_residues: set[tuple[int, tuple[int, ...], int]] = set()
     target_nnz = math.floor(original.numel() * target_residual_fraction)
 
@@ -547,13 +548,17 @@ def fit_equation_cover(
         for candidate in strict_useful:
             family = (candidate[0].modulus, candidate[0].support_coefficients)
             family_counts[family] = family_counts.get(family, 0) + 1
-        eligible_families = set(active_families)
-        for family, count in family_counts.items():
-            required = min_family_equations
-            if required is None:
-                required = max(2, (2 * family[0] + 2) // 3)
-            if count >= required:
-                eligible_families.add(family)
+        if current_family is not None:
+            # Finish one validated support family before activating another.
+            eligible_families = {current_family}
+        else:
+            eligible_families = set(active_families)
+            for family, count in family_counts.items():
+                required = min_family_equations
+                if required is None:
+                    required = max(2, (2 * family[0] + 2) // 3)
+                if count >= required:
+                    eligible_families.add(family)
         # Once a family is validated across many residues, admit its remaining
         # positive held-out improvements even when an individual residue is
         # weak. Each support/residue is selected at most once, so noise cannot
@@ -577,7 +582,10 @@ def fit_equation_cover(
                 else item[2]
             ) / max(item[0].coefficients.numel(), 1),
         )
-        active_families.add((equation.modulus, equation.support_coefficients))
+        family = (equation.modulus, equation.support_coefficients)
+        if current_family is None:
+            current_family = family
+        active_families.add(family)
         selected_support_residues.add((equation.modulus, equation.support_coefficients, equation.residue))
         next_residual = residual - dense
         if float(next_residual.abs().sum()) >= float(residual.abs().sum()):
@@ -588,6 +596,14 @@ def fit_equation_cover(
         # scale-relative threshold remain untouched and are stored verbatim.
         next_residual.masked_fill_(next_residual.abs() <= residual_zero_tolerance, 0)
         residual = next_residual
+        family_residue_count = sum(
+            1 for m, support, _ in selected_support_residues
+            if (m, support) == family
+        )
+        if family_residue_count >= equation.modulus:
+            equations, residual = _joint_refit_equations(original, equations)
+            residual.masked_fill_(residual.abs() <= residual_zero_tolerance, 0)
+            current_family = None
 
     if equations:
         # Greedy subtraction discovers support families, but interleaving
