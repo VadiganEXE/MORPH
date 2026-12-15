@@ -416,27 +416,32 @@ def _candidate_equations(
                     ))
     return candidates, scored
 
-def _joint_refit_constant_equations(
+def _joint_refit_equations(
     weight: Tensor,
     equations: list[Equation],
     *,
     trim_fraction: float = 0.10,
     robust_iterations: int = 5,
 ) -> tuple[list[Equation], Tensor]:
-    """Jointly refit overlapping constant-support equations with Huber IRLS."""
+    """Jointly refit overlapping equation bases with least-trimmed squares."""
     if not equations:
         return equations, weight.clone()
     shape = tuple(weight.shape)
     device = weight.device
+    coordinates = _coordinates(shape, device=device, dtype=torch.float64)
     flat_index = torch.arange(weight.numel(), device=device, dtype=torch.long)
     design_columns = []
+    parameter_counts = []
     for equation in equations:
+        basis = _design(coordinates, equation.powers)
         keys = torch.zeros_like(flat_index)
         for axis, (size, coefficient) in enumerate(zip(shape, equation.support_coefficients)):
             stride = math.prod(shape[axis + 1:])
             keys += coefficient * ((flat_index // stride) % size)
-        design_columns.append((keys.remainder(equation.modulus) == equation.residue).to(torch.float64))
-    design = torch.stack(design_columns, dim=1)
+        mask = (keys.remainder(equation.modulus) == equation.residue).to(torch.float64)
+        design_columns.append(basis * mask[:, None])
+        parameter_counts.append(len(equation.powers))
+    design = torch.cat(design_columns, dim=1)
     target = weight.reshape(-1).to(torch.float64)
 
     coefficients = torch.linalg.lstsq(design, target).solution
@@ -452,16 +457,18 @@ def _joint_refit_constant_equations(
 
     rounded = coefficients.to(dtype=weight.dtype).to(torch.float64)
     residual = (target - design @ rounded).reshape(shape).to(dtype=weight.dtype)
-    refitted = [
-        Equation(
+    refitted = []
+    offset = 0
+    for equation, parameter_count in zip(equations, parameter_counts):
+        values = rounded[offset:offset + parameter_count].to(dtype=weight.dtype)
+        refitted.append(Equation(
             equation.modulus,
             equation.support_coefficients,
             equation.residue,
             equation.powers,
-            rounded[index:index + 1].to(dtype=weight.dtype).detach().cpu(),
-        )
-        for index, equation in enumerate(equations)
-    ]
+            values.detach().cpu(),
+        ))
+        offset += parameter_count
     return refitted, residual
 
 
@@ -579,11 +586,11 @@ def fit_equation_cover(
         next_residual.masked_fill_(next_residual.abs() <= residual_zero_tolerance, 0)
         residual = next_residual
 
-    if degree == 0 and equations:
+    if equations:
         # Greedy subtraction discovers support families, but interleaving
         # overlapping families can bias individual coefficients. Refit all
-        # selected indicator equations jointly before storing the residual.
-        equations, residual = _joint_refit_constant_equations(original, equations)
+        # selected equation bases jointly before storing the residual.
+        equations, residual = _joint_refit_equations(original, equations)
         residual.masked_fill_(residual.abs() <= residual_zero_tolerance, 0)
 
     nz = torch.nonzero(residual, as_tuple=False)
