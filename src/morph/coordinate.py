@@ -138,7 +138,20 @@ class EquationCubeLinear(nn.Module):
         for name, shape in expected.items():
             if name not in coeffs or tuple(coeffs[name].shape) != shape:
                 raise ValueError(f"{name} coefficients must have shape {shape}")
-            self.register_buffer(name, coeffs[name].contiguous())
+        qx, qy, qw = self.qx.shape[1], self.qy.shape[1], self.qw.shape[1]
+        coefficient_cube = torch.empty(
+            2 + qx, 2 + qy, 2 + qw,
+            device=self.lx.device, dtype=self.lx.dtype
+        )
+        coefficient_cube[:2, :2, :2] = coeffs["corners"]
+        coefficient_cube[2:, :2, :2] = coeffs["edge_x"].permute(2, 0, 1)
+        coefficient_cube[:2, 2:, :2] = coeffs["edge_y"].permute(0, 2, 1)
+        coefficient_cube[:2, :2, 2:] = coeffs["edge_w"]
+        coefficient_cube[:2, 2:, 2:] = coeffs["face_x"]
+        coefficient_cube[2:, :2, 2:] = coeffs["face_y"].permute(1, 0, 2)
+        coefficient_cube[2:, 2:, :2] = coeffs["face_w"].permute(1, 2, 0)
+        coefficient_cube[2:, 2:, 2:] = coeffs["volume"]
+        self.register_buffer("coefficient_cube", coefficient_cube.contiguous())
         if bias is None:
             self.register_parameter("bias", None)
         else:
@@ -153,32 +166,17 @@ class EquationCubeLinear(nn.Module):
     def _terms(self, x: Tensor) -> Tensor:
         if x.shape[-2:] != (self.ly.shape[0], self.lw.shape[0]):
             raise ValueError(f"expected input tail {(self.ly.shape[0], self.lw.shape[0])}, got {tuple(x.shape[-2:])}")
-        y = torch.zeros(*x.shape[:-2], self.lx.shape[0], device=x.device, dtype=x.dtype)
-
-        # Corners and four X-directed edges share the two side-coordinate contractions.
-        corner_contract = torch.einsum("...ij,is,jt->...st", x, self.ly, self.lw)
-        y = y + torch.einsum("...st,qst,oq->...o", corner_contract, self.corners, self.lx)
-        y = y + torch.einsum("...st,stm,om->...o", corner_contract, self.edge_x, self.qx)
-
-        y_edge_contract = torch.einsum("...ij,im,jt->...mt", x, self.qy, self.lw)
-        y = y + torch.einsum("...mt,stm,os->...o", y_edge_contract, self.edge_y, self.lx)
-
-        w_edge_contract = torch.einsum("...ij,is,jm->...sm", x, self.ly, self.qw)
-        y = y + torch.einsum("...sm,asm,oa->...o", w_edge_contract, self.edge_w, self.lx)
-
-        # Six face-interior groups vanish on their own face boundaries.
-        face_x_contract = torch.einsum("...ij,im,jn->...mn", x, self.qy, self.qw)
-        y = y + torch.einsum("...mn,smn,os->...o", face_x_contract, self.face_x, self.lx)
-
-        y_face_contract = torch.einsum("...ij,is,jb->...sb", x, self.ly, self.qw)
-        y = y + torch.einsum("...sb,sab,oa->...o", y_face_contract, self.face_y, self.qx)
-
-        w_face_contract = torch.einsum("...ij,ib,js->...bs", x, self.qy, self.lw)
-        y = y + torch.einsum("...bs,sab,oa->...o", w_face_contract, self.face_w, self.qx)
-
-        volume_contract = torch.einsum("...ij,im,jn->...mn", x, self.qy, self.qw)
-        y = y + torch.einsum("...mn,amn,oa->...o", volume_contract, self.volume, self.qx)
-        return y
+        # Contract the input plane into equation coordinates, apply the compact
+        # coefficient tensor, then project back to output coordinates. This
+        # replaces many small einsums with a short sequence of batched GEMMs.
+        basis_x = torch.cat((self.lx, self.qx), dim=1)
+        basis_y = torch.cat((self.ly, self.qy), dim=1)
+        basis_w = torch.cat((self.lw, self.qw), dim=1)
+        projected = torch.matmul(basis_y.T, x)
+        projected = torch.matmul(projected, basis_w)
+        coefficient_matrix = self.coefficient_cube.flatten(start_dim=1)
+        hidden = torch.matmul(projected.flatten(start_dim=-2), coefficient_matrix.T)
+        return torch.matmul(hidden, basis_x.T)
 
     def forward(self, x: Tensor) -> Tensor:
         y = self._terms(x)
@@ -189,19 +187,7 @@ class EquationCubeLinear(nn.Module):
         bx = torch.cat((self.lx, self.qx), dim=1)
         by = torch.cat((self.ly, self.qy), dim=1)
         bw = torch.cat((self.lw, self.qw), dim=1)
-        qx, qy, qw = self.qx.shape[1], self.qy.shape[1], self.qw.shape[1]
-        coeff = torch.empty(
-            2 + qx, 2 + qy, 2 + qw, device=bx.device, dtype=bx.dtype
-        )
-        coeff[:2, :2, :2] = self.corners
-        coeff[2:, :2, :2] = self.edge_x.permute(2, 0, 1)
-        coeff[:2, 2:, :2] = self.edge_y.permute(0, 2, 1)
-        coeff[:2, :2, 2:] = self.edge_w
-        coeff[:2, 2:, 2:] = self.face_x
-        coeff[2:, :2, 2:] = self.face_y.permute(1, 0, 2)
-        coeff[2:, 2:, :2] = self.face_w.permute(1, 2, 0)
-        coeff[2:, 2:, 2:] = self.volume
-        return torch.einsum("ia,jb,kc,abc->ijk", bx, by, bw, coeff)
+        return torch.einsum("ia,jb,kc,abc->ijk", bx, by, bw, self.coefficient_cube)
 
 
 def _split_cube_coefficients(coefficients: Tensor, qx: int, qy: int, qw: int) -> dict[str, Tensor]:
