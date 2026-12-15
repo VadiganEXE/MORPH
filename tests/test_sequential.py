@@ -71,8 +71,8 @@ def test_sequential_reports_candidate_bank_counts():
         min_relative_improvement=0.0, keep_dense_residual=True,
     )
     # 3x3 polynomial settings plus three rank prefixes for each ordered
-    # factor-layout pair. 16 has three divisors greater than one.
-    assert report.candidates_generated == 9 + 3 * 3 * 3
+    # factor-layout pair. 16 has four divisors greater than one.
+    assert report.candidates_generated == 9 + 4 * 4 * 3
     assert report.candidates_evaluated <= report.candidates_generated
     assert report.candidates_rejected <= report.candidates_evaluated
     assert report.stages[0].candidates_generated == report.candidates_generated
