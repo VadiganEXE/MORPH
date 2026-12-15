@@ -20,8 +20,10 @@ from morph import decompose_sequential
 
 def make_weight(size: int, kind: str, seed: int) -> torch.Tensor:
     generator = torch.Generator(device="cpu").manual_seed(seed)
-    factor_a = (size // 8, 8)
-    factor_b = (size // 8, 8)
+    # Kronecker factor dimensions multiply to the requested square matrix:
+    # (size/8 x size/8) kron (8 x 8) -> (size x size).
+    factor_a = (size // 8, size // 8)
+    factor_b = (8, 8)
     a1 = torch.randn(*factor_a, generator=generator)
     b1 = torch.randn(*factor_b, generator=generator)
     a2 = torch.randn(*factor_a, generator=generator)
