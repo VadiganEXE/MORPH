@@ -144,22 +144,26 @@ def run_candidate(name, represented_forward, represented_weight, representation_
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--blocks", type=int, default=10)
-    ap.add_argument("--matrices-per-block", type=int, default=6)
+    ap.add_argument("--blocks", type=int, default=3)
+    ap.add_argument("--matrices-per-block", type=int, default=2)
+    ap.add_argument("--out", type=int, default=256)
+    ap.add_argument("--in-y", type=int, default=8)
+    ap.add_argument("--in-w", type=int, default=8)
     ap.add_argument("--batch", type=int, default=1)
-    ap.add_argument("--repeats", type=int, default=8)
+    ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--report", default="morph-lossless-residual-results.json")
     args = ap.parse_args()
-    if args.blocks != 10 or args.matrices_per_block != 12:
-        raise SystemExit("This controlled run requires exactly 10 blocks x 12 FP16 matrices.")
+    if min(args.blocks, args.matrices_per_block, args.out, args.in_y, args.in_w, args.batch, args.repeats, args.threads) < 1:
+        raise SystemExit("All dimensions, counts, repeats, and thread counts must be positive.")
+    OUT, IN_Y, IN_W = args.out, args.in_y, args.in_w
     torch.set_num_threads(args.threads)
     x = torch.randn(args.batch, IN_Y, IN_W, dtype=torch.float16)
     results = []
     for bi, kind in enumerate(KINDS):
         block_rows = []
         # A logical 100.66 MB block: twelve 2048x2048 FP16 matrices.
-        block = torch.stack([make_weight(kind, 20261214 + bi*1009 + mi) for mi in range(12)])
+        block = torch.stack([make_weight(kind, 20261214 + bi*1009 + mi) for mi in range(args.matrices_per_block)])
         for mi, cube in enumerate(block):
             w2 = cube.reshape(OUT, IN_Y*IN_W)
             dense = lambda: F.linear(x.reshape(args.batch, -1), w2)
@@ -203,7 +207,11 @@ def main():
     flattened = [c for r in results for c in r["candidates"]]
     bests = [next(c for c in r["candidates"] if c["method"] == r["best"]) for r in results]
     summary = {
-        "experiment": "same 10 x ~100MB FP16 blocks; 3D polynomial vs 2D coordinate vs rank-8 SVD",
+        "experiment": "small configurable FP16 matrix comparison; 3D polynomial vs 2D coordinate vs rank-8 SVD",
+        "shape": [OUT, IN_Y, IN_W],
+        "batch": args.batch,
+        "repeats": args.repeats,
+        "threads": args.threads,
         "synthetic_only": True,
         "residual_policy": "FP16 represented component plus FP16 residual; exact reconstruction checked elementwise; failed candidates fall back to original FP16 tile",
         "block_count": args.blocks,
