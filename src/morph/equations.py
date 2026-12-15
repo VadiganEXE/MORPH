@@ -258,7 +258,7 @@ def _candidate_equations(
                 design = _design(coords[mask], powers)
                 target = flat_residual[mask]
                 try:
-                    coefficients = torch.linalg.lstsq(design, target).solution
+                    coefficients = torch.linalg.lstsq(design, target.to(dtype=torch.float64)).solution
                 except RuntimeError:
                     continue
                 equation = Equation(
