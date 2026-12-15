@@ -186,9 +186,22 @@ class EquationCubeLinear(nn.Module):
 
     def dense_cube(self) -> Tensor:
         """Materialize [out, input_y, input_w] only for validation/export."""
-        nx, ny, nw = self.cube_shape
-        eye = torch.eye(ny * nw, device=self.lx.device, dtype=self.lx.dtype).reshape(ny * nw, ny, nw)
-        return self._terms(eye).T.reshape(nx, ny, nw)
+        bx = torch.cat((self.lx, self.qx), dim=1)
+        by = torch.cat((self.ly, self.qy), dim=1)
+        bw = torch.cat((self.lw, self.qw), dim=1)
+        qx, qy, qw = self.qx.shape[1], self.qy.shape[1], self.qw.shape[1]
+        coeff = torch.empty(
+            2 + qx, 2 + qy, 2 + qw, device=bx.device, dtype=bx.dtype
+        )
+        coeff[:2, :2, :2] = self.corners
+        coeff[2:, :2, :2] = self.edge_x.permute(2, 0, 1)
+        coeff[:2, 2:, :2] = self.edge_y.permute(0, 2, 1)
+        coeff[:2, :2, 2:] = self.edge_w
+        coeff[:2, 2:, 2:] = self.face_x
+        coeff[2:, :2, 2:] = self.face_y.permute(1, 0, 2)
+        coeff[2:, 2:, :2] = self.face_w.permute(1, 2, 0)
+        coeff[2:, 2:, 2:] = self.volume
+        return torch.einsum("ia,jb,kc,abc->ijk", bx, by, bw, coeff)
 
 
 def _split_cube_coefficients(coefficients: Tensor, qx: int, qy: int, qw: int) -> dict[str, Tensor]:
