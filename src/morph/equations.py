@@ -149,7 +149,9 @@ class EquationCoverLinear(nn.Module):
         self.in_features = math.prod(shape[1:])
         self.out_features = shape[0]
         equation_list = list(equations)
-        powers = equation_list[0].powers if equation_list else ()
+        # Equations from the primary and residual passes may use different
+        # polynomial degrees. Build one shared moment basis from their union.
+        powers = tuple(sorted({power for equation in equation_list for power in equation.powers}))
         input_powers = tuple(sorted({p[1:] for p in powers}))
         out_powers = tuple(sorted({(p[0],) for p in powers}))
         input_shape = shape[1:]
@@ -236,9 +238,9 @@ class EquationCoverLinear(nn.Module):
             result = self.residual_values.new_zeros(self.weight_shape)
             if self.residual_values.numel():
                 result[tuple(self._residual_coordinates().T)] = self.residual_values
-        first_powers = self._equation_metadata[0][3] if self._equation_metadata else ()
-        input_powers = tuple(sorted({p[1:] for p in first_powers}))
-        out_powers = tuple(sorted({(p[0],) for p in first_powers}))
+        all_powers = tuple(sorted({power for metadata in self._equation_metadata for power in metadata[3]}))
+        input_powers = tuple(sorted({p[1:] for p in all_powers}))
+        out_powers = tuple(sorted({(p[0],) for p in all_powers}))
         for module, metadata in zip(self.equations, self._equation_metadata):
             modulus, support_coefficients, residue, powers = metadata
             coefficients = torch.stack([
@@ -344,52 +346,86 @@ def fit_equation_cover(
     moduli: tuple[int, ...] = (2, 3, 5),
     max_equations: int = 100,
     target_residual_fraction: float = 0.05,
+    residual_degree: int | None = None,
+    residual_moduli: tuple[int, ...] | None = None,
+    residual_max_equations: int | None = None,
 ) -> tuple[EquationCoverLinear, EquationCoverReport]:
-    """Greedily cover exact representable coordinate patterns, leaving a sparse residual.
+    """Discover equations in two explicit stages.
 
-    Candidate equations are multivariate polynomials restricted to modular
-    hyperplanes. This creates scattered, non-contiguous support sets. The
-    candidate is accepted only when its source-dtype evaluation exactly removes
-    at least one residual value. Unexplained values are retained verbatim.
+    Stage one searches the original tensor. Stage two starts a fresh search
+    over the stage-one residual, using an independently configurable equation
+    family. The final residual is retained exactly and contributes at runtime.
+    The second pass defaults to degree+1 so it can explain structure left by
+    the first, less expressive family.
     """
     if weight.ndim not in (2, 3) or not weight.is_floating_point():
         raise ValueError("weight must be a floating-point matrix or 3-D cube")
     if degree < 0 or max_equations < 1:
         raise ValueError("degree must be non-negative and max_equations positive")
+    if residual_degree is not None and residual_degree < 0:
+        raise ValueError("residual_degree must be non-negative")
+    if residual_max_equations is not None and residual_max_equations < 0:
+        raise ValueError("residual_max_equations must be non-negative")
     if not 0.0 <= target_residual_fraction <= 1.0:
         raise ValueError("target_residual_fraction must be between zero and one")
     if not moduli or any(p < 2 for p in moduli):
         raise ValueError("moduli must contain integers >= 2")
+    second_moduli = residual_moduli if residual_moduli is not None else moduli
+    if not second_moduli or any(p < 2 for p in second_moduli):
+        raise ValueError("residual_moduli must contain integers >= 2")
 
     started = time.perf_counter()
     original = weight.detach().to(device="cpu").contiguous()
     residual = original.clone()
     shape = tuple(original.shape)
-    patterns = {p: _patterns(weight.ndim, p) for p in moduli}
     equations: list[Equation] = []
     candidate_count = 0
     target_nnz = math.floor(original.numel() * target_residual_fraction)
 
-    for _ in range(max_equations):
-        if int(torch.count_nonzero(residual)) <= target_nnz:
-            break
-        candidates, scored = _candidate_equations(
-            residual, degree=degree, moduli=moduli, patterns=patterns
-        )
-        candidate_count += scored
-        if not candidates:
-            break
-        # Maximize exactly eliminated values per stored scalar coefficient.
-        best = max(
-            candidates,
-            key=lambda item: item[2] / max(item[0].coefficients.numel() + 4, 1),
-        )
-        equation, dense, removed = best
-        next_residual = residual - dense
-        if int(torch.count_nonzero(next_residual)) >= int(torch.count_nonzero(residual)):
-            break
-        equations.append(equation)
-        residual = next_residual
+    def search_stage(
+        source: Tensor,
+        stage_degree: int,
+        stage_moduli: tuple[int, ...],
+        stage_limit: int,
+    ) -> Tensor:
+        nonlocal candidate_count
+        stage_residual = source
+        stage_patterns = {p: _patterns(weight.ndim, p) for p in stage_moduli}
+        for _ in range(stage_limit):
+            if int(torch.count_nonzero(stage_residual)) <= target_nnz:
+                break
+            candidates, scored = _candidate_equations(
+                stage_residual,
+                degree=stage_degree,
+                moduli=stage_moduli,
+                patterns=stage_patterns,
+            )
+            candidate_count += scored
+            if not candidates:
+                break
+            # Score by exact residual entries explained per coefficient and
+            # metadata cost; candidate generation is repeated after each pick.
+            best = max(
+                candidates,
+                key=lambda item: item[2] / max(item[0].coefficients.numel() + len(item[0].support_coefficients) + 2, 1),
+            )
+            equation, contribution, _ = best
+            next_residual = stage_residual - contribution
+            if int(torch.count_nonzero(next_residual)) >= int(torch.count_nonzero(stage_residual)):
+                break
+            equations.append(equation)
+            stage_residual = next_residual
+        return stage_residual
+
+    # Pass 1: normal equation discovery against the original tensor.
+    residual = search_stage(residual, degree, moduli, max_equations)
+
+    # Pass 2: a new candidate search whose input is ONLY the first pass residual.
+    # This is intentionally not a continuation of the first candidate ranking.
+    second_degree = residual_degree if residual_degree is not None else degree + 1
+    second_limit = residual_max_equations if residual_max_equations is not None else max_equations
+    if second_limit:
+        residual = search_stage(residual, second_degree, tuple(second_moduli), second_limit)
 
     nz = torch.nonzero(residual, as_tuple=False)
     values = residual[tuple(nz.T)] if nz.numel() else residual.new_empty((0,))
