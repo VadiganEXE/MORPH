@@ -76,6 +76,12 @@ def main() -> None:
                 full_ms = measure(full_fn, device)
                 no_edge_ms = measure(no_edge_fn, device)
                 denom = reference.norm().clamp_min(1e-30)
+                qx, qy, qw = (basis.shape[1] - 2 for basis in
+                             (full.basis_x, full.basis_y, full.basis_w))
+                coeff_view = full.coefficient_matrix.reshape(2 + qx, 2 + qy, 2 + qw)
+                edge_values = (coeff_view[2:, :2, :2].numel()
+                    + coeff_view[:2, 2:, :2].numel()
+                    + coeff_view[:2, :2, 2:].numel())
                 result = {
                     "n": n, "kind": kind, "degree": degree,
                     "fit_ms": round(fit_ms, 4),
@@ -90,8 +96,8 @@ def main() -> None:
                     "stored_values_full": int(full.coefficient_matrix.numel()
                         + full.basis_x.numel() + full.basis_y.numel() + full.basis_w.numel()),
                     "stored_values_without_edges": int(edge_free.coefficient_matrix.numel()
-                        - (2*2*degree*3 if degree else 0)
-                        + edge_free.basis_x.numel() + edge_free.basis_y.numel() + edge_free.basis_w.numel()),
+                        - edge_values + edge_free.basis_x.numel()
+                        + edge_free.basis_y.numel() + edge_free.basis_w.numel()),
                 }
                 print(json.dumps(result), flush=True)
 
