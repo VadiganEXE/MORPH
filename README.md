@@ -6,6 +6,10 @@ MORPH investigates whether pretrained weight tensors can be represented by compa
 
 The target is not merely fewer stored parameters. The target is lower measured execution cost while preserving block outputs and end-to-end model quality.
 
+## Expert-granular MoE path
+
+`morph.moe.SwiGLUExpert` packages gate, up, and down projection operators as one logical expert and evaluates `down(silu(gate(x)) * up(x))` directly. The router remains external and continues selecting expert IDs; only selected expert modules should be invoked. `build_expert_from_dense` accepts a projection-builder callback so each projection can use an equation-plus-residual representation without reconstructing its dense matrix. Qwen4-35B-A3B defaults are recorded in `QWEN4_35B_A3B`: 40 layers, 256 routed experts/layer, top-8, hidden 2048, intermediate 512. This API packages operators; it does not claim that the current equation methods compress real Qwen4 expert weights. The next acceptance gate is a real SafeTensors expert extraction, per-projection fit, output comparison, and complete activated-expert latency/storage benchmark.
+
 ## Current research candidates
 
 - **Kronecker sums:** SVD of a rearranged matrix; direct factorized linear execution.
