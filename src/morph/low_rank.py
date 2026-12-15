@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import struct
 import time
 
 import torch
@@ -33,6 +34,10 @@ class LowRankReport:
 
 
 class LowRankResidualLinear(nn.Module):
+    _MAGIC = b"MORPHLR1"
+    _DTYPE_TO_CODE = {torch.float16: 1, torch.float32: 2, torch.bfloat16: 3}
+    _CODE_TO_DTYPE = {1: torch.float16, 2: torch.float32, 3: torch.bfloat16}
+
     """Direct low-rank projection plus an exact sparse residual correction."""
 
     def __init__(
@@ -75,6 +80,79 @@ class LowRankResidualLinear(nn.Module):
             contributions = work.index_select(1, in_indices) * self.residual_values.to(dtype)
             out.index_add_(1, out_indices, contributions)
         return out.to(flat.dtype).reshape(*original_shape, self.out_features)
+
+    def to_bytes(self) -> bytes:
+        """Serialize factors + packed residual bitmap + FP32 residual values."""
+        dtype = self.left.dtype
+        if dtype not in self._DTYPE_TO_CODE:
+            raise TypeError(f"unsupported factor dtype: {dtype}")
+        indices = self.residual_indices.to(torch.long)
+        values = self.residual_values.to(torch.float32)
+        if indices.numel():
+            order = torch.argsort(indices)
+            indices = indices.index_select(0, order)
+            values = values.index_select(0, order)
+        bitmap = torch.zeros(
+            ((self.out_features * self.in_features + 7) // 8,),
+            dtype=torch.uint8,
+        )
+        if indices.numel():
+            byte_indices = torch.div(indices, 8, rounding_mode="floor")
+            bit_values = torch.bitwise_left_shift(
+                torch.ones_like(indices, dtype=torch.uint8),
+                indices.remainder(8).to(torch.uint8),
+            )
+            bitmap.scatter_add_(0, byte_indices, bit_values)
+        header = struct.pack(
+            "<8sIIIII", self._MAGIC, self.out_features, self.in_features,
+            self.left.shape[1], indices.numel(), self._DTYPE_TO_CODE[dtype],
+        )
+        left_bytes = bytes(self.left.detach().cpu().contiguous().untyped_storage())
+        right_bytes = bytes(self.right.detach().cpu().contiguous().untyped_storage())
+        bitmap_bytes = bytes(bitmap.untyped_storage())
+        values_bytes = bytes(values.detach().cpu().contiguous().untyped_storage())
+        return header + left_bytes + right_bytes + bitmap_bytes + values_bytes
+
+    @classmethod
+    def from_bytes(cls, payload: bytes, *, device: torch.device | str = "cpu") -> "LowRankResidualLinear":
+        """Load the versioned compact representation emitted by to_bytes()."""
+        header_size = struct.calcsize("<8sIIIII")
+        if len(payload) < header_size:
+            raise ValueError("truncated MORPHLR1 header")
+        magic, out_features, in_features, rank, residual_count, dtype_code = struct.unpack_from(
+            "<8sIIIII", payload, 0
+        )
+        if magic != cls._MAGIC:
+            raise ValueError("invalid MORPH low-rank magic/version")
+        if dtype_code not in cls._CODE_TO_DTYPE:
+            raise ValueError(f"unsupported MORPH factor dtype code: {dtype_code}")
+        dtype = cls._CODE_TO_DTYPE[dtype_code]
+        element_size = torch.empty((), dtype=dtype).element_size()
+        left_size = out_features * rank * element_size
+        right_size = rank * in_features * element_size
+        bitmap_size = (out_features * in_features + 7) // 8
+        values_size = residual_count * 4
+        expected_size = header_size + left_size + right_size + bitmap_size + values_size
+        if len(payload) != expected_size:
+            raise ValueError(f"MORPH payload size mismatch: expected {expected_size}, got {len(payload)}")
+        offset = header_size
+        left = torch.frombuffer(bytearray(payload[offset:offset + left_size]), dtype=dtype).clone()
+        offset += left_size
+        right = torch.frombuffer(bytearray(payload[offset:offset + right_size]), dtype=dtype).clone()
+        offset += right_size
+        bitmap = torch.frombuffer(bytearray(payload[offset:offset + bitmap_size]), dtype=torch.uint8).clone()
+        offset += bitmap_size
+        values = torch.frombuffer(bytearray(payload[offset:offset + values_size]), dtype=torch.float32).clone()
+        bit_positions = torch.arange(8, dtype=torch.uint8)
+        selected = ((bitmap[:, None] >> bit_positions[None, :]) & 1).reshape(-1).to(torch.bool)
+        indices = torch.nonzero(selected, as_tuple=False).reshape(-1)
+        if indices.numel() != residual_count:
+            raise ValueError("MORPH residual bitmap population does not match header")
+        model = cls(
+            left.reshape(out_features, rank), right.reshape(rank, in_features),
+            indices, values, (out_features, in_features),
+        )
+        return model.to(device=device)
 
     def dense_weight(self) -> Tensor:
         """Validation-only reconstruction."""
@@ -150,7 +228,7 @@ def fit_low_rank_residual(
     factor_bytes = left.numel() * left.element_size() + right.numel() * right.element_size()
     bitmap_bytes = (source.numel() + 7) // 8 if count else 0
     residual_value_bytes = values.numel() * 4
-    encoded_bytes = factor_bytes + bitmap_bytes + residual_value_bytes
+    encoded_bytes = 28 + factor_bytes + bitmap_bytes + residual_value_bytes
     report = LowRankReport(
         shape=tuple(source.shape),
         rank=rank,
