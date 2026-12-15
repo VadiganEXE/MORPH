@@ -9,14 +9,14 @@ import torch.nn.functional as F
 from morph import fit_equation_cover
 
 
-def build_polynomial_matrix(size=64, modulus=16):
+def build_polynomial_matrix(size=64, modulus=16, support_families=((1, 1), (1, 2))):
     torch.manual_seed(20261219)
     row = torch.linspace(-1.0, 1.0, size).view(-1, 1).expand(size, size)
     col = torch.linspace(-1.0, 1.0, size).view(1, -1).expand(size, size)
     r, c = torch.meshgrid(torch.arange(size), torch.arange(size), indexing="ij")
     weight = torch.zeros((size, size), dtype=torch.float32)
     planted = []
-    for support in ((1, 1), (1, 2)):
+    for support in support_families:
         for residue in range(modulus):
             coefficients = torch.randn(3) * torch.tensor([1.5, 0.7, 0.7])
             mask = ((support[0] * r + support[1] * c) % modulus) == residue
@@ -81,11 +81,17 @@ def main():
     torch.set_num_threads(1)
     exact, planted = build_polynomial_matrix()
     sparse = corrupt_sparse(exact, 0.10)
+    broad, broad_planted = build_polynomial_matrix(
+        support_families=((1, 1), (1, 2), (1, 3), (1, 4))
+    )
+    broad_sparse = corrupt_sparse(broad, 0.05)
     torch.manual_seed(20261221)
     random_control = torch.randn_like(exact) * float(exact.std())
     results = [
         run_case("32_overlapping_degree1_equations_exact", exact, len(planted)),
         run_case("32_overlapping_degree1_equations_plus_10pct_sparse_outliers", sparse, len(planted)),
+        run_case("64_overlapping_degree1_equations_four_support_families_exact", broad, len(broad_planted)),
+        run_case("64_overlapping_degree1_equations_four_support_families_plus_5pct_outliers", broad_sparse, len(broad_planted)),
         run_case("fully_random_gaussian_control", random_control, 0),
     ]
     print(json.dumps({
@@ -93,8 +99,7 @@ def main():
         "tensor_shape": list(exact.shape),
         "degree": 1,
         "equation_families": [
-            "affine polynomial on (row + column) mod 16",
-            "affine polynomial on (row + 2*column) mod 16",
+            "affine polynomial on (row + k*column) mod 16, k=1..4",
         ],
         "results": results,
     }, indent=2))
