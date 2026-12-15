@@ -420,7 +420,8 @@ def _joint_refit_constant_equations(
     weight: Tensor,
     equations: list[Equation],
     *,
-    robust_iterations: int = 8,
+    trim_fraction: float = 0.10,
+    robust_iterations: int = 5,
 ) -> tuple[list[Equation], Tensor]:
     """Jointly refit overlapping constant-support equations with Huber IRLS."""
     if not equations:
@@ -440,27 +441,13 @@ def _joint_refit_constant_equations(
 
     coefficients = torch.linalg.lstsq(design, target).solution
     for _ in range(robust_iterations):
-        residual = target - design @ coefficients
-        center = residual.median()
-        scale = 1.4826 * (residual - center).abs().median()
-        if float(scale) <= 1e-12:
+        residual = (target - design @ coefficients).abs()
+        cutoff = torch.quantile(residual, 1.0 - trim_fraction)
+        keep = residual <= cutoff
+        if int(torch.count_nonzero(keep)) < design.shape[1]:
             break
-        # Tukey's bisquare fully rejects large sparse outliers while
-        # retaining near-Gaussian inliers. Huber only downweights them and
-        # left measurable coefficient bias at 10% corruption.
-        normalized = residual / (4.685 * scale)
-        inside = normalized.abs() < 1.0
-        weights = torch.where(
-            inside,
-            (1.0 - normalized.square()).square(),
-            torch.zeros_like(normalized),
-        )
-        if int(torch.count_nonzero(weights)) < design.shape[1]:
-            break
-        root_weights = weights.sqrt()
         coefficients = torch.linalg.lstsq(
-            design * root_weights[:, None],
-            target * root_weights,
+            design[keep], target[keep]
         ).solution
 
     rounded = coefficients.to(dtype=weight.dtype).to(torch.float64)
