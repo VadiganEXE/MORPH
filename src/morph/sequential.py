@@ -39,7 +39,7 @@ class SequentialReport:
 
     @property
     def total_parameters(self) -> int:
-        return self.equation_parameters + self.residual_parameters
+        return self.equation_parameters + self.residual_parameters + self.bias_parameters
 
     @property
     def parameter_ratio(self) -> float:
