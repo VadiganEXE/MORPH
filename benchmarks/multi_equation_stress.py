@@ -9,21 +9,22 @@ import torch.nn.functional as F
 from morph import fit_equation_cover
 
 
-def build_32_equation_matrix(size=128, equation_count=32, noise_fraction=0.0):
-    """32 independently valued equations over scattered modular diagonals."""
+def build_matrix(size=96, modulus=16, noise_fraction=0.10):
+    """32 additive equation components on two different scattered supports."""
     torch.manual_seed(20261215)
-    rows = torch.arange(size).view(-1, 1)
-    cols = torch.arange(size).view(1, -1)
-    support_id = (rows + cols) % equation_count
-    equation_values = torch.randn(equation_count) * 2.0
-    weight = equation_values[support_id].to(torch.float32)
-    signal_std = float(weight.std())
-    if noise_fraction:
-        weight = weight + torch.randn_like(weight) * (signal_std * noise_fraction)
-    return weight, signal_std
+    row = torch.arange(size).view(-1, 1)
+    col = torch.arange(size).view(1, -1)
+    family_a = torch.randn(modulus) * 2.0
+    family_b = torch.randn(modulus) * 2.0
+    component_a = family_a[(row + col).remainder(modulus)]
+    component_b = family_b[(row + 2 * col).remainder(modulus)]
+    signal = component_a + component_b
+    signal_std = float(signal.std())
+    noise = torch.randn_like(signal) * (signal_std * noise_fraction)
+    return signal + noise, signal, signal_std
 
 
-def timed(fn, repeats=30):
+def timed(fn, repeats=50):
     for _ in range(5):
         fn()
     start = time.perf_counter()
@@ -32,14 +33,15 @@ def timed(fn, repeats=30):
     return (time.perf_counter() - start) * 1000.0 / repeats
 
 
-def run_case(name, weight, planted_equations, max_equations=40):
+def run_case(name, weight, planted_equations, max_equations=48):
     start = time.perf_counter()
     operator, report = fit_equation_cover(
         weight,
         degree=0,
-        moduli=(32,),
+        moduli=(16,),
         max_equations=max_equations,
         target_residual_fraction=0.0,
+        min_candidate_r2=0.10,
     )
     fit_wall_seconds = time.perf_counter() - start
     reconstructed = operator.dense_weight()
@@ -47,11 +49,11 @@ def run_case(name, weight, planted_equations, max_equations=40):
     expected = F.linear(x, weight)
     actual = operator(x)
     dense_ms = timed(lambda: F.linear(x, weight))
-    equation_ms = timed(lambda: operator(x))
+    direct_ms = timed(lambda: operator(x))
     return {
         "case": name,
         "shape": list(weight.shape),
-        "planted_equations": planted_equations,
+        "planted_equation_components": planted_equations,
         "discovered_equations": report.equation_count,
         "candidate_count": report.candidate_count,
         "represented_fraction": report.represented_fraction,
@@ -61,8 +63,8 @@ def run_case(name, weight, planted_equations, max_equations=40):
         "storage_ratio": report.storage_ratio,
         "fit_seconds": fit_wall_seconds,
         "dense_ms": dense_ms,
-        "direct_equation_plus_residual_ms": equation_ms,
-        "measured_speedup": dense_ms / max(equation_ms, 1e-12),
+        "direct_equation_plus_residual_ms": direct_ms,
+        "measured_speedup": dense_ms / max(direct_ms, 1e-12),
         "max_weight_error": float((reconstructed - weight).abs().max()),
         "relative_weight_error": float((reconstructed - weight).norm() / weight.norm().clamp_min(1e-12)),
         "max_output_error": float((actual - expected).abs().max()),
@@ -73,20 +75,24 @@ def run_case(name, weight, planted_equations, max_equations=40):
 
 def main():
     torch.set_num_threads(1)
-    exact, signal_std = build_32_equation_matrix(noise_fraction=0.0)
-    noisy, _ = build_32_equation_matrix(noise_fraction=0.10)
+    noisy, signal, signal_std = build_matrix(noise_fraction=0.10)
+    exact, _, _ = build_matrix(noise_fraction=0.0)
     torch.manual_seed(20261216)
-    random_control = torch.randn_like(exact) * signal_std
+    random_control = torch.randn_like(noisy) * signal_std
     results = [
-        run_case("32_equations_exact_scattered_support", exact, 32),
-        run_case("same_32_equations_plus_10pct_noise", noisy, 32),
+        run_case("32_additive_equations_exact", exact, 32),
+        run_case("32_additive_equations_plus_10pct_noise", noisy, 32),
         run_case("fully_random_gaussian_control", random_control, 0),
     ]
     print(json.dumps({
-        "test": "MORPH 32-equation scattered-support stress test",
+        "test": "MORPH iterative additive residual stress test",
         "seed": 20261215,
-        "tensor_shape": list(exact.shape),
-        "equation_support": "(row + column) mod 32",
+        "tensor_shape": list(noisy.shape),
+        "equation_families": [
+            "constant value on (row + column) mod 16 == residue",
+            "constant value on (row + 2*column) mod 16 == residue",
+        ],
+        "planted_equation_count": 32,
         "noise_fraction_of_signal_std": 0.10,
         "signal_std": signal_std,
         "results": results,
