@@ -7,7 +7,7 @@ import torch
 import torch.nn.functional as F
 
 from morph import fit_equation_cover
-from morph.equations import _candidate_equations, _patterns
+from morph.equations import _candidate_equations, _patterns, _support_mask
 
 
 def build_polynomial_matrix(size=64, modulus=16, support_families=((1, 1), (1, 2))):
@@ -96,9 +96,35 @@ def candidate_diagnostics(weight):
         item["max_validation_l1_reduction"] = max(item["max_validation_l1_reduction"], r2)
         item["max_full_l1_reduction"] = max(item["max_full_l1_reduction"], full_reduction)
         item["max_validation_count"] = max(item["max_validation_count"], validation_count)
+    best = max(
+        candidates,
+        key=lambda item: item[2] / max(item[0].coefficients.numel(), 1),
+        default=None,
+    )
+    best_diagnostic = None
+    if best is not None:
+        equation, dense, reduction, r2, validation_count, full_reduction = best
+        support_mask = _support_mask(
+            tuple(weight.shape), equation.support_coefficients,
+            equation.modulus, equation.residue, device=weight.device,
+        ).reshape(weight.shape)
+        before_global = float(weight.abs().sum())
+        after_global = float((weight - dense).abs().sum())
+        before_support = float(weight[support_mask].abs().sum())
+        after_support = float((weight - dense)[support_mask].abs().sum())
+        best_diagnostic = {
+            "support": list(equation.support_coefficients),
+            "residue": equation.residue,
+            "validation_r2": r2,
+            "validation_count": validation_count,
+            "reported_full_reduction": full_reduction,
+            "global_l1_reduction_from_dense": before_global - after_global,
+            "support_l1_reduction_from_dense": before_support - after_support,
+        }
     return {
         "patterns_searched": [list(pattern) for pattern in patterns[16]],
         "candidate_support_diagnostics": grouped,
+        "best_candidate": best_diagnostic,
         "scored_candidates": scored,
     }
 
