@@ -393,7 +393,7 @@ def fit_equation_cover(
     moduli: tuple[int, ...] = (2, 3, 5),
     max_equations: int = 100,
     target_residual_fraction: float = 0.05,
-    min_candidate_r2: float = 0.10,
+    min_candidate_r2: float = 0.005,
     residual_zero_tolerance: float | None = None,
 ) -> tuple[EquationCoverLinear, EquationCoverReport]:
     """Greedily cover exact representable coordinate patterns, leaving a sparse residual.
