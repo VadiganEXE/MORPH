@@ -464,7 +464,7 @@ def fit_equation_cover(
             candidate for candidate in candidates
             if candidate[3] >= max(
                 min_candidate_r2,
-                2.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
+                1.0 * candidate[0].coefficients.numel() / max(candidate[4], 1),
             )
         ]
         if not useful:
@@ -477,7 +477,7 @@ def fit_equation_cover(
         for family, count in family_counts.items():
             required = min_family_equations
             if required is None:
-                required = max(2, family[0] // 2)
+                required = max(2, (2 * family[0] + 2) // 3)
             if count >= required:
                 eligible_families.add(family)
         useful = [
