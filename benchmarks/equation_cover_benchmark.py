@@ -45,6 +45,8 @@ def main() -> None:
     expected = F.linear(x, dense)
     actual = operator(x)
     relative_error = float((actual - expected).norm() / expected.norm().clamp_min(1e-12))
+    dense_macs = out * in_y * in_z
+    equation_macs = (in_y * in_z) + report.equation_count * out
     result = {
         "shape": list(weight.shape),
         "equations": report.equation_count,
@@ -60,6 +62,9 @@ def main() -> None:
         "dense_ms": dense_ms,
         "equation_ms": equation_ms,
         "latency_ratio_dense_over_equation": dense_ms / max(equation_ms, 1e-12),
+        "estimated_dense_macs": dense_macs,
+        "estimated_equation_macs": equation_macs,
+        "estimated_compute_reduction": dense_macs / max(equation_macs, 1),
         "exact_weight_reconstruction": bool(torch.equal(operator.dense_weight(), weight)),
         "max_output_error": float((actual - expected).abs().max()),
         "relative_output_error": relative_error,
