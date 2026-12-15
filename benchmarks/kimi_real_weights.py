@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import statistics
 import time
+import zlib
 from pathlib import Path
 
 import torch
@@ -92,12 +93,34 @@ def main() -> None:
             scales = f.get_tensor(scale_key)
             weight = decode_mxfp4(packed, scales).contiguous()
             native_bytes = packed.numel() + scales.numel()
+            nibbles = torch.stack(
+                (packed.bitwise_and(0x0F), packed.bitwise_right_shift(4)), dim=-1
+            ).reshape(-1).long()
+            code_counts = torch.bincount(nibbles, minlength=16).to(torch.float64)
+            code_probabilities = code_counts / code_counts.sum()
+            code_entropy = float(
+                -(code_probabilities[code_probabilities > 0] *
+                  torch.log2(code_probabilities[code_probabilities > 0])).sum()
+            )
+            scale_counts = torch.bincount(scales.reshape(-1).long(), minlength=256).to(torch.float64)
+            scale_probabilities = scale_counts / scale_counts.sum()
+            scale_entropy = float(
+                -(scale_probabilities[scale_probabilities > 0] *
+                  torch.log2(scale_probabilities[scale_probabilities > 0])).sum()
+            )
+            source_payload = bytes(packed.contiguous().untyped_storage()) + bytes(scales.contiguous().untyped_storage())
+            zlib_bytes = len(zlib.compress(source_payload, level=9))
             matrix = {
                 "layer": layer,
                 "projection": projection,
                 "shape": list(weight.shape),
                 "native_mxfp4_bytes": native_bytes,
                 "fp16_bytes": weight.numel() * 2,
+                "e2m1_symbol_entropy_bits_per_weight": code_entropy,
+                "e8m0_scale_entropy_bits_per_scale": scale_entropy,
+                "combined_entropy_lower_bound_bits_per_weight": code_entropy + scale_entropy / 32.0,
+                "zlib_lossless_bytes": zlib_bytes,
+                "zlib_lossless_ratio_vs_native": native_bytes / max(zlib_bytes, 1),
                 "ranks": [],
             }
             x = torch.randn(32, weight.shape[1], dtype=torch.float16)
