@@ -1,5 +1,6 @@
 """MORPH: greedy equation-cover representations for neural weight tensors."""
-from .equations import Equation, EquationCoverLinear, EquationCoverReport, fit_equation_cover\nfrom .low_rank import LowRankReport, LowRankResidualLinear, fit_low_rank_residual
+from .equations import Equation, EquationCoverLinear, EquationCoverReport, fit_equation_cover
+from .low_rank import LowRankReport, LowRankResidualLinear, fit_low_rank_residual
 from .moe import (
     QWEN4_35B_A3B,
     Qwen4MoESpec,
@@ -13,7 +14,10 @@ __all__ = [
     "Equation",
     "EquationCoverLinear",
     "EquationCoverReport",
-    "fit_equation_cover",\n    "LowRankReport",\n    "LowRankResidualLinear",\n    "fit_low_rank_residual",
+    "fit_equation_cover",
+    "LowRankReport",
+    "LowRankResidualLinear",
+    "fit_low_rank_residual",
     "QWEN4_35B_A3B",
     "Qwen4MoESpec",
     "SwiGLUExpert",
