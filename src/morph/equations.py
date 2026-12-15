@@ -327,6 +327,23 @@ def _equation_dense(
     return dense.reshape(shape)
 
 
+def _least_trimmed_lstsq(design: Tensor, target: Tensor, trim_fraction: float = 0.15) -> Tensor:
+    """Fit a small equation basis while trimming sparse high-magnitude outliers."""
+    coefficients = torch.linalg.lstsq(design, target).solution
+    for _ in range(6):
+        errors = (target - design @ coefficients).abs()
+        cutoff = torch.quantile(errors, 1.0 - trim_fraction)
+        keep = errors <= cutoff
+        if int(torch.count_nonzero(keep)) < design.shape[1]:
+            break
+        updated = torch.linalg.lstsq(design[keep], target[keep]).solution
+        if torch.allclose(updated, coefficients, rtol=1e-8, atol=1e-10):
+            coefficients = updated
+            break
+        coefficients = updated
+    return coefficients
+
+
 def _candidate_equations(
     residual: Tensor,
     *,
@@ -379,15 +396,15 @@ def _candidate_equations(
                         coefficients_full = target_all.median().reshape(1)
                     else:
                         design_train = _design(coords[train_mask], powers)
-                        coefficients_train = torch.linalg.lstsq(
+                        coefficients_train = _least_trimmed_lstsq(
                             design_train, target_train
-                        ).solution
+                        )
                         design_validation = _design(coords[validation_mask], powers)
                         prediction_validation = design_validation @ coefficients_train
                         design_all = _design(coords[mask], powers)
-                        coefficients_full = torch.linalg.lstsq(
+                        coefficients_full = _least_trimmed_lstsq(
                             design_all, target_all
-                        ).solution
+                        )
                 except RuntimeError:
                     continue
 
