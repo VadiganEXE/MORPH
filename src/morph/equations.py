@@ -333,13 +333,13 @@ def _candidate_equations(
     degree: int,
     moduli: tuple[int, ...],
     patterns: dict[int, tuple[tuple[int, ...], ...]],
-) -> tuple[list[tuple[Equation, Tensor, float, float, int]], int]:
+) -> tuple[list[tuple[Equation, Tensor, float, float, int, float]], int]:
     shape = tuple(residual.shape)
     device = residual.device
     coords = _coordinates(shape, device=device, dtype=torch.float64) if degree else None
     powers = _powers(len(shape), degree)
     flat_residual = residual.reshape(-1)
-    candidates: list[tuple[Equation, Tensor, float, float, int]] = []
+    candidates: list[tuple[Equation, Tensor, float, float, int, float]] = []
     scored = 0
     flat_index = torch.arange(residual.numel(), device=device, dtype=torch.long)
     # Hash-split coordinates instead of using flat-index parity. A simple
@@ -395,9 +395,6 @@ def _candidate_equations(
                 after_sse = torch.sum((target_validation - prediction_validation).square())
                 reduction = float(before_sse - after_sse)
                 r2 = reduction / max(float(before_sse), 1e-30)
-                if reduction <= 0.0:
-                    continue
-
                 equation = Equation(
                     modulus, support_coefficients, residue, powers,
                     coefficients_full.to(dtype=residual.dtype).detach().cpu(),
@@ -406,7 +403,14 @@ def _candidate_equations(
                     shape, modulus, support_coefficients, residue, powers,
                     equation.coefficients, device=device, dtype=residual.dtype,
                 )
-                candidates.append((equation, dense, reduction, r2, validation_count))
+                full_prediction = dense.reshape(-1)[mask].to(torch.float64)
+                full_before = torch.sum(target_all.square())
+                full_after = torch.sum((target_all - full_prediction).square())
+                full_reduction = float(full_before - full_after)
+                if full_reduction > 0.0:
+                    candidates.append((
+                        equation, dense, reduction, r2, validation_count, full_reduction
+                    ))
     return candidates, scored
 
 def fit_equation_cover(
@@ -468,7 +472,7 @@ def fit_equation_cover(
         if not candidates:
             break
         # Maximize exactly eliminated values per stored scalar coefficient.
-        def passes_validation(candidate: tuple[Equation, Tensor, float, float, int]) -> bool:
+        def passes_validation(candidate: tuple[Equation, Tensor, float, float, int, float]) -> bool:
             return candidate[3] >= max(
                 min_candidate_r2,
                 0.5 * candidate[0].coefficients.numel() / max(candidate[4], 1),
@@ -500,12 +504,16 @@ def fit_equation_cover(
         ]
         if not useful:
             break
-        # Activate a support family only when multiple residues independently
-        # validate. This blocks one-off accidental correlations from stealing
-        # iterations from a real multi-residue equation family.
-        equation, dense, reduction, r2, support_count = max(
+        # Unactivated families must pass held-out validation. Once a family
+        # has been validated across many residues, use full-support residual
+        # reduction for its remaining residues; this recovers weak components
+        # whose individual holdout score is noisy.
+        equation, dense, reduction, r2, support_count, full_reduction = max(
             useful,
-            key=lambda item: item[2] / max(item[0].coefficients.numel(), 1),
+            key=lambda item: (
+                item[5] if (item[0].modulus, item[0].support_coefficients) in active_families
+                else item[2]
+            ) / max(item[0].coefficients.numel(), 1),
         )
         active_families.add((equation.modulus, equation.support_coefficients))
         selected_support_residues.add((equation.modulus, equation.support_coefficients, equation.residue))
