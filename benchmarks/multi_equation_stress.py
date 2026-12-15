@@ -9,8 +9,8 @@ import torch.nn.functional as F
 from morph import fit_equation_cover
 
 
-def build_matrix(size=96, modulus=16, noise_fraction=0.10):
-    """32 additive equation components on two different scattered supports."""
+def build_matrix(size=128, modulus=16):
+    """32 additive scattered equations with independent random coefficients."""
     torch.manual_seed(20261215)
     row = torch.arange(size).view(-1, 1)
     col = torch.arange(size).view(1, -1)
@@ -18,13 +18,21 @@ def build_matrix(size=96, modulus=16, noise_fraction=0.10):
     family_b = torch.randn(modulus) * 2.0
     component_a = family_a[(row + col).remainder(modulus)]
     component_b = family_b[(row + 2 * col).remainder(modulus)]
-    signal = component_a + component_b
-    signal_std = float(signal.std())
-    noise = torch.randn_like(signal) * (signal_std * noise_fraction)
-    return signal + noise, signal, signal_std
+    return component_a + component_b
 
 
-def timed(fn, repeats=50):
+def corrupt_sparse(signal, fraction=0.10):
+    """Replace a random 10% of entries with unrelated values."""
+    torch.manual_seed(20261216)
+    result = signal.clone()
+    count = int(result.numel() * fraction)
+    indices = torch.randperm(result.numel())[:count]
+    values = torch.randn(count) * (float(signal.std()) * 3.0)
+    result.view(-1)[indices] = values
+    return result, indices
+
+
+def timed(fn, repeats=40):
     for _ in range(5):
         fn()
     start = time.perf_counter()
@@ -33,7 +41,7 @@ def timed(fn, repeats=50):
     return (time.perf_counter() - start) * 1000.0 / repeats
 
 
-def run_case(name, weight, planted_equations, max_equations=48):
+def run_case(name, weight, planted_equations, max_equations=40):
     start = time.perf_counter()
     operator, report = fit_equation_cover(
         weight,
@@ -75,26 +83,27 @@ def run_case(name, weight, planted_equations, max_equations=48):
 
 def main():
     torch.set_num_threads(1)
-    noisy, signal, signal_std = build_matrix(noise_fraction=0.10)
-    exact, _, _ = build_matrix(noise_fraction=0.0)
-    torch.manual_seed(20261216)
-    random_control = torch.randn_like(noisy) * signal_std
+    signal = build_matrix()
+    sparse_corrupt, _ = corrupt_sparse(signal, 0.10)
+    torch.manual_seed(20261217)
+    dense_noise = signal + torch.randn_like(signal) * (float(signal.std()) * 0.10)
+    torch.manual_seed(20261218)
+    random_control = torch.randn_like(signal) * float(signal.std())
     results = [
-        run_case("32_additive_equations_exact", exact, 32),
-        run_case("32_additive_equations_plus_10pct_noise", noisy, 32),
+        run_case("32_equations_exact", signal, 32),
+        run_case("32_equations_plus_10pct_sparse_random_outliers", sparse_corrupt, 32),
+        run_case("32_equations_plus_10pct_dense_gaussian_noise", dense_noise, 32),
         run_case("fully_random_gaussian_control", random_control, 0),
     ]
     print(json.dumps({
-        "test": "MORPH iterative additive residual stress test",
+        "test": "MORPH robust additive residual stress test",
         "seed": 20261215,
-        "tensor_shape": list(noisy.shape),
+        "tensor_shape": list(signal.shape),
         "equation_families": [
-            "constant value on (row + column) mod 16 == residue",
-            "constant value on (row + 2*column) mod 16 == residue",
+            "random constant on (row + column) mod 16 == residue",
+            "random constant on (row + 2*column) mod 16 == residue",
         ],
         "planted_equation_count": 32,
-        "noise_fraction_of_signal_std": 0.10,
-        "signal_std": signal_std,
         "results": results,
     }, indent=2))
 
