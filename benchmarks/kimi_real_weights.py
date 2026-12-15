@@ -16,7 +16,7 @@ import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
 from safetensors import safe_open
 
-from morph.low_rank import fit_low_rank_residual
+from morph.low_rank import LowRankResidualLinear, fit_low_rank_residual
 
 
 REPO = "AlephFunk/Kimi-K3.1-Pro-expert-slices-0-15"
@@ -111,7 +111,9 @@ def main() -> None:
                     power_iterations=2,
                     seed=20261215 + layer * 17 + rank,
                 )
-                actual = operator(x)
+                payload = operator.to_bytes()
+                restored = LowRankResidualLinear.from_bytes(payload)
+                actual = restored(x)
                 output_error = float(
                     (actual.float() - reference.float()).norm()
                     / reference.float().norm().clamp_min(1e-12)
@@ -121,9 +123,10 @@ def main() -> None:
                     "factor_parameters": report.factor_parameters,
                     "residual_values": report.retained_residual_values,
                     "residual_fraction": report.residual_fraction,
-                    "encoded_bytes": report.encoded_bytes,
-                    "storage_ratio_vs_fp16": report.original_bytes / report.encoded_bytes,
-                    "storage_ratio_vs_native_mxfp4": native_bytes / report.encoded_bytes,
+                    "encoded_bytes": len(payload),
+                    "serialization_bytes_match_report": len(payload) == report.encoded_bytes,
+                    "storage_ratio_vs_fp16": report.original_bytes / len(payload),
+                    "storage_ratio_vs_native_mxfp4": native_bytes / len(payload),
                     "relative_weight_error": report.relative_weight_error,
                     "relative_activation_output_error": output_error,
                     "fit_seconds": report.fit_seconds,
@@ -133,7 +136,7 @@ def main() -> None:
                     for batch in (1, 16, 64):
                         batch_x = x[:batch]
                         dense_ms = median_ms(lambda: F.linear(batch_x, weight))
-                        morph_ms = median_ms(lambda: operator(batch_x))
+                        morph_ms = median_ms(lambda: restored(batch_x))
                         row["latency_ms"][str(batch)] = {
                             "dense": dense_ms,
                             "morph": morph_ms,
