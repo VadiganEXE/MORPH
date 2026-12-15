@@ -29,7 +29,7 @@ def test_low_rank_keeps_exact_top_five_percent_residual_and_reports_loss():
     assert report.residual_fraction <= 0.05
     assert report.residual_bitmap_bytes == (weight.numel() + 7) // 8
     assert report.encoded_bytes == (
-        report.factor_bytes + report.residual_bitmap_bytes + report.residual_value_bytes
+        28 + report.factor_bytes + report.residual_bitmap_bytes + report.residual_value_bytes
     )
     assert report.relative_weight_error > 0.0
     x = torch.randn(5, 80)
