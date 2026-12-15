@@ -327,6 +327,15 @@ def _equation_dense(
     return dense.reshape(shape)
 
 
+def _robust_location(values: Tensor, trim_fraction: float = 0.10) -> Tensor:
+    """Trim both tails before estimating a constant equation coefficient."""
+    ordered = values.sort().values
+    trim = min(int(ordered.numel() * trim_fraction), max((ordered.numel() - 1) // 2, 0))
+    if trim:
+        ordered = ordered[trim:-trim]
+    return ordered.mean()
+
+
 def _candidate_equations(
     residual: Tensor,
     *,
@@ -367,9 +376,9 @@ def _candidate_equations(
                 target_all = flat_residual[mask].to(torch.float64)
                 try:
                     if degree == 0:
-                        coefficients_train = target_train.median().reshape(1)
+                        coefficients_train = _robust_location(target_train).reshape(1)
                         prediction_validation = coefficients_train.expand_as(target_validation)
-                        coefficients_full = target_all.median().reshape(1)
+                        coefficients_full = _robust_location(target_all).reshape(1)
                     else:
                         design_train = _design(coords[train_mask], powers)
                         coefficients_train = torch.linalg.lstsq(
