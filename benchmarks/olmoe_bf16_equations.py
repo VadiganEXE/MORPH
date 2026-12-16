@@ -93,9 +93,13 @@ def main() -> None:
         keys = set(f.keys())
         if KEY not in keys:
             raise KeyError(f"{KEY} missing from {SHARD}")
-        weight = f.get_tensor(KEY).contiguous()
-    if weight.dtype not in (torch.bfloat16, torch.float16):
-        raise TypeError(f"expected native BF16/FP16 source, got {weight.dtype}")
+        checkpoint_weight = f.get_tensor(KEY).contiguous()
+    checkpoint_dtype = str(checkpoint_weight.dtype)
+    if checkpoint_weight.dtype not in (torch.float32, torch.bfloat16, torch.float16):
+        raise TypeError(f"unsupported source dtype: {checkpoint_weight.dtype}")
+    # Benchmark FP16 deployment storage even when the public checkpoint is FP32.
+    # The FP16-cast tensor is the exact reference being compressed.
+    weight = checkpoint_weight.to(torch.float16).contiguous()
     rows, cols = weight.shape
     if weight.numel() % GROUP:
         raise ValueError(f"shape {tuple(weight.shape)} is not divisible by group {GROUP}")
@@ -165,7 +169,7 @@ def main() -> None:
                 best = result
     summary = {
         "dataset": REPO,
-        "source_precision": str(weight.dtype),
+        "checkpoint_precision": checkpoint_dtype,\n        "compression_reference_precision": str(weight.dtype),
         "tensor": KEY,
         "shape": [rows, cols],
         "values": weight.numel(),
@@ -178,7 +182,7 @@ def main() -> None:
         "trials": trials,
         "best_passing": best,
         "pass": best is not None,
-        "note": "This is a shared low-rank equation plus quantized residual baseline; it is not yet the requested sparse-residual symbolic-regression format.",
+        "note": "FP16 reference is explicitly cast from the checkpoint tensor. This is a shared low-rank equation plus quantized residual baseline; it is not yet the requested sparse-residual symbolic-regression format.",
     }
     Path("olmoe_bf16_equation_results.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps({"stage": "complete", **summary}), flush=True)
