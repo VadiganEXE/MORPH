@@ -128,6 +128,65 @@ def quantize_residual(
     }
 
 
+def quantize_sparse_residual(
+    residual: torch.Tensor,
+    bits: int,
+    scale_format: str,
+    keep_fraction: float,
+) -> tuple[torch.Tensor, int, dict]:
+    qmax = (1 << (bits - 1)) - 1
+    flat = residual.float().reshape(-1)
+    groups = flat.reshape(-1, 32)
+    keep_count = max(1, min(32, math.ceil(32 * keep_fraction)))
+    indices = torch.topk(groups.abs(), keep_count, dim=1, sorted=False).indices
+    selected = groups.gather(1, indices)
+    required_scales = selected.abs().amax(dim=1) / max(qmax, 1)
+    if scale_format == "fp16":
+        stored_scales = required_scales.to(torch.float16)
+        effective_scales = stored_scales.float()
+        scale_bytes = stored_scales.numel() * 2
+    elif scale_format == "e8m0":
+        exponent = torch.where(
+            required_scales > 0,
+            torch.ceil(torch.log2(required_scales.clamp_min(1e-30))),
+            torch.zeros_like(required_scales),
+        ).clamp(-126, 127)
+        stored_scales = (exponent.to(torch.int16) + 127).to(torch.uint8)
+        effective_scales = torch.pow(2.0, exponent)
+        scale_bytes = stored_scales.numel()
+    else:
+        raise ValueError(f"unsupported residual scale format: {scale_format}")
+    effective_scales = torch.where(effective_scales > 0, effective_scales, torch.ones_like(effective_scales))
+    q = torch.round(selected / effective_scales[:, None]).clamp(-qmax, qmax)
+    reconstructed_groups = torch.zeros_like(groups)
+    reconstructed_groups.scatter_(1, indices, q * effective_scales[:, None])
+    reconstructed = reconstructed_groups.reshape_as(residual)
+
+    raw_codes = pack_signed_codes(q, bits, qmax)
+    compressed_codes = zlib.compress(raw_codes, level=9)
+    code_bytes = min(len(raw_codes), len(compressed_codes))
+    if keep_count == 32:
+        index_bytes = 0
+        index_entropy_coded = False
+    else:
+        raw_indices = pack_signed_codes(indices, 5, 0)
+        compressed_indices = zlib.compress(raw_indices, level=9)
+        index_bytes = min(len(raw_indices), len(compressed_indices))
+        index_entropy_coded = len(compressed_indices) < len(raw_indices)
+    total_bytes = code_bytes + index_bytes + scale_bytes
+    return reconstructed, total_bytes, {
+        "sparse": True,
+        "keep_fraction": keep_count / 32,
+        "values_per_group": keep_count,
+        "groups": groups.shape[0],
+        "code_bytes": code_bytes,
+        "index_bytes": index_bytes,
+        "scale_bytes": scale_bytes,
+        "scale_format": scale_format,
+        "index_entropy_coded": index_entropy_coded,
+    }
+
+
 def poly_features(n: int, degree: int) -> torch.Tensor:
     axis = torch.linspace(-1.0, 1.0, n)
     y, x = torch.meshgrid(axis, axis, indexing="ij")
@@ -292,7 +351,9 @@ def evaluate_tile(weight: torch.Tensor, x: torch.Tensor) -> dict:
     norm = float(weight.norm().clamp_min(1e-12))
     baseline_bytes = weight.numel() // 2 + weight.numel() // 32
     evaluated = []
-    for name, base, base_bytes in candidates(weight):
+    base_candidates = candidates(weight)
+    sparse_candidates = []
+    for name, base, base_bytes in base_candidates:
         residual = weight - base
         for bits in RESIDUAL_BITS:
           for scale_format in (SCALE_FORMATS if bits else ("none",)):
@@ -315,6 +376,37 @@ def evaluate_tile(weight: torch.Tensor, x: torch.Tensor) -> dict:
                 "relative_activation_output_error": activation_error,
                 "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and activation_error <= ERROR_LIMIT,
             })
+        if base_bytes <= baseline_bytes * 0.75:
+            sparse_candidates.append((name, base, base_bytes, residual))
+
+    # Run the more expensive sparse correction search only on the eight most
+    # promising compact bases, ranked by residual energy relative to base cost.
+    sparse_candidates.sort(key=lambda item: float(item[3].norm()) / max(baseline_bytes - item[2], 1))
+    for name, base, base_bytes, residual in sparse_candidates[:8]:
+        for keep_fraction in (0.125, 0.25, 0.50, 0.75):
+            for bits in (2, 3, 4):
+                for scale_format in SCALE_FORMATS:
+                    residual_hat, residual_bytes, residual_layout = quantize_sparse_residual(
+                        residual, bits, scale_format, keep_fraction
+                    )
+                    reconstructed = base + residual_hat
+                    weight_error = float((reconstructed - weight).norm()) / norm
+                    activation_error = output_relative_error(x, weight, reconstructed)
+                    encoded_bytes = 24 + base_bytes + residual_bytes
+                    evaluated.append({
+                        "method": name + "_sparse_residual",
+                        "residual_bits": bits,
+                        "scale_format": scale_format,
+                        "base_bytes": base_bytes,
+                        "residual_bytes": residual_bytes,
+                        "residual_layout": residual_layout,
+                        "encoded_bytes": encoded_bytes,
+                        "native_mxfp4_bytes": baseline_bytes,
+                        "ratio_vs_native_mxfp4": baseline_bytes / encoded_bytes,
+                        "relative_weight_error": weight_error,
+                        "relative_activation_output_error": activation_error,
+                        "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and activation_error <= ERROR_LIMIT,
+                    })
 
     valid = [item for item in evaluated if item["meets_95pct_accuracy"]]
     if valid:
@@ -342,6 +434,7 @@ def main() -> None:
         "tile_sampling": "16 evenly distributed tiles per matrix (4x4 grid); this is a search sample, not full-matrix coverage",
         "error_limit": ERROR_LIMIT,
         "residual_bits_tested": list(RESIDUAL_BITS),
+        "sparse_residual_keep_fractions": [0.125, 0.25, 0.50, 0.75],
         "residual_scale_formats_tested": list(SCALE_FORMATS),
         "residual_code_stream": "bit-packed signed codes; zlib level 9 used only when smaller than raw packed bytes",
         "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting"],
