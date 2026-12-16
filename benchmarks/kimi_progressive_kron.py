@@ -33,7 +33,9 @@ def direct_kron_projection(x: torch.Tensor, factors: list[tuple[torch.Tensor, to
     source = x.reshape(batch, C1, C2)
     output = x.new_zeros((batch, R1, R2))
     for left, right in factors:
-        output.add_(torch.einsum("bjl,ij,kl->bik", source, left, right))
+        intermediate = source @ right.T
+        component = (intermediate.transpose(1, 2) @ left.T).transpose(1, 2)
+        output.add_(component)
     return output.reshape(batch, R1 * R2)
 
 
@@ -53,8 +55,20 @@ def add_sparse_residual(
     return output
 
 
+def sanity_check_direct_projection() -> None:
+    torch.manual_seed(7)
+    x = torch.randn(3, TILE)
+    left = torch.randn(R1, C1)
+    right = torch.randn(R2, C2)
+    actual = direct_kron_projection(x, [(left, right)])
+    expected = F.linear(x, torch.kron(left, right))
+    if not torch.allclose(actual, expected, atol=1e-5, rtol=1e-5):
+        raise AssertionError("direct Kronecker equation evaluator disagrees with dense projection")
+
+
 def main() -> None:
     torch.set_num_threads(1)
+    sanity_check_direct_projection()
     path = hf_hub_download(repo_id=REPO, filename=BUNDLE, repo_type="model")
     results = {
         "dataset": REPO,
@@ -86,7 +100,7 @@ def main() -> None:
             original_norm = float(weight.norm().clamp_min(1e-30))
             native_bytes = count // 2 + count // 32
             fp16_bytes = count * 2
-            x = torch.randn(64, TILE, dtype=torch.float32)
+            x = torch.randn(16, TILE, dtype=torch.float32)
             reference = F.linear(x, weight)
 
             u, singular, vh = torch.linalg.svd(
