@@ -86,6 +86,63 @@ def quantize_e2m1(residual: torch.Tensor) -> tuple[torch.Tensor, bytes, float]:
     return reconstructed, payload, error
 
 
+
+def decode_e2m1(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
+    count = math.prod(shape)
+    packed_size = (count + 1) // 2
+    if len(payload) != packed_size + count // 32:
+        raise ValueError("invalid E2M1 residual payload length")
+    packed = torch.tensor(list(payload[:packed_size]), dtype=torch.uint8)
+    codes = torch.stack((packed & 0x0F, packed >> 4), dim=1).reshape(-1)[:count].long()
+    exponents = torch.tensor(list(payload[packed_size:]), dtype=torch.int16) - 127
+    scales = torch.pow(2.0, exponents.float()).repeat_interleave(32)
+    codebook = torch.tensor(
+        [-6.0, -4.0, -3.0, -2.0, -1.5, -1.0, -0.5, 0.0,
+          0.5,  1.0,  1.5,  2.0,  3.0,  4.0,  6.0],
+        dtype=torch.float32,
+    )
+    return (codebook[codes] * scales).reshape(shape)
+
+
+def decode_coefficients(
+    payload: bytes, tile_positions: torch.Tensor, grid_shape: tuple[int, int]
+) -> tuple[list[int], torch.Tensor]:
+    if payload[:8] != b"MORPHSHR1":
+        raise ValueError("invalid shared coefficient payload magic")
+    offset = 8
+    tile_count, _global_degree, rows, cols = struct.unpack_from("<IIII", payload, offset)
+    offset += 16
+    if tile_count != tile_positions.shape[0] or (rows, cols) != grid_shape:
+        raise ValueError("shared coefficient payload shape mismatch")
+    degrees = list(payload[offset:offset + tile_count])
+    offset += tile_count
+    coeffs = torch.zeros((tile_count, 15), dtype=torch.float32)
+    for local_degree in sorted(set(degrees)):
+        active = torch.tensor([i for i, d in enumerate(degrees) if d == local_degree], dtype=torch.long)
+        terms = (local_degree + 1) * (local_degree + 2) // 2
+        for term in range(terms):
+            stored_degree, stored_term, field_degree = struct.unpack_from("<III", payload, offset)
+            offset += 12
+            if stored_degree != local_degree or stored_term != term:
+                raise ValueError("shared coefficient field order mismatch")
+            basis = grid_basis(rows, cols, field_degree, tile_positions.index_select(0, active))
+            shared_count = basis.shape[1]
+            shared_bytes = shared_count * 2
+            delta_bytes = active.numel() * 2
+            shared = torch.frombuffer(
+                bytearray(payload[offset:offset + shared_bytes]), dtype=torch.float16
+            ).clone().float()
+            offset += shared_bytes
+            delta = torch.frombuffer(
+                bytearray(payload[offset:offset + delta_bytes]), dtype=torch.float16
+            ).clone().float()
+            offset += delta_bytes
+            coeffs[active, term] = (basis @ shared.double()).float() + delta
+    if offset != len(payload):
+        raise ValueError("shared coefficient payload has trailing or missing bytes")
+    return degrees, coeffs
+
+
 def relative_error(a: torch.Tensor, b: torch.Tensor) -> float:
     return float((a.float() - b.float()).norm() / b.float().norm().clamp_min(1e-12))
 
@@ -185,8 +242,11 @@ def main() -> None:
             _, degree, coeff16, residual_payload, residual_hat, reconstructed, werr, oerr = chosen
             tile_degrees.append(degree)
             tile_coeffs[tile_index, :coeff16.numel()] = coeff16.float()
+            decoded_residual = decode_e2m1(residual_payload, (TILE, TILE))
+            if not torch.equal(decoded_residual, residual_hat):
+                raise AssertionError("E2M1 residual payload failed exact round-trip")
             tile_residuals.append(residual_payload)
-            tile_residual_tensors.append(residual_hat)
+            tile_residual_tensors.append(decoded_residual)
             tile_reconstructions.append(reconstructed)
             tile_errors.append({"weight": werr, "activation": oerr, "degree": degree})
             tile_index += 1
@@ -234,9 +294,14 @@ def main() -> None:
             "representation": "tile-local coefficients only",
         }
     for global_degree in GLOBAL_DEGREES:
-        coeff_payload, rebuilt_coeffs, shared_meta = encode_coefficients(
+        coeff_payload, _rebuilt_coeffs, shared_meta = encode_coefficients(
             tile_coeffs, tile_degrees, positions, (tile_rows, tile_cols), global_degree
         )
+        decoded_degrees, rebuilt_coeffs = decode_coefficients(
+            coeff_payload, positions, (tile_rows, tile_cols)
+        )
+        if decoded_degrees != tile_degrees:
+            raise AssertionError("shared coefficient degree table failed round-trip")
         shared_coeff_z = zlib.compress(coeff_payload, level=9)
         matrix_hat = torch.empty_like(weight)
         for index, (tr, tc) in enumerate(positions.tolist()):
