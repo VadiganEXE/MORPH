@@ -80,13 +80,18 @@ def discover_models(tile):
                        float(values[q].imag), bool(self_conjugate[q])])
     return {k: ranked[:k] for k in MODEL_K}
 
-def tolerance_for(diff, weight_norm):
-    """Largest threshold whose complete tie group stays inside the L2 budget."""
-    values, counts = np.unique(np.asarray(diff, dtype=np.float32).ravel(), return_counts=True)
-    cumulative = np.cumsum(counts.astype(np.float64) * values.astype(np.float64)**2)
+def tolerance_for(diff, quant_error, weight_norm):
+    """Largest threshold satisfying the exact FP16-delta reconstruction error budget."""
+    d = np.asarray(diff, dtype=np.float32).ravel().astype(np.float64)
+    q = np.asarray(quant_error, dtype=np.float32).ravel().astype(np.float64)
+    order = np.argsort(d, kind="quicksort")
+    ds, qs = d[order], q[order]
+    unique, first = np.unique(ds, return_index=True)
+    increments = np.add.reduceat(ds * ds - qs * qs, first)
+    total = float(np.dot(q, q)) + np.cumsum(increments, dtype=np.float64)
     budget = (ERROR_LIMIT * max(weight_norm, 1e-30)) ** 2
-    pos = int(np.searchsorted(cumulative, budget, side="right")) - 1
-    return 0.0 if pos < 0 else float(values[pos])
+    valid = np.flatnonzero(total <= budget)
+    return 0.0 if valid.size == 0 else float(unique[valid[-1]])
 
 def equation_from_model(tile_shape, model):
     h, w = tile_shape
@@ -150,20 +155,22 @@ def main():
                 tile_specs.append({"tile":[tr,tc],"rows":[r0,r1],"cols":[c0,c1],
                                    "terms":model})
             diff = np.abs(wf - equation)
-            tol = tolerance_for(diff, norm_w)
+            delta = (wf - equation).astype(np.float16)
+            quant_error = equation + delta.astype(np.float32) - wf
+            tol = tolerance_for(diff, quant_error, norm_w)
             hit = diff <= tol
-            residual = w.copy()
+            residual = delta.copy()
             residual[hit] = np.float16(0.0)
-            zero_miss = (~hit) & (w == 0)
+            zero_miss = (~hit) & (delta == 0)
             residual[zero_miss] = np.float16(-0.0)
-            reconstructed = np.where(hit, equation, wf)
+            reconstructed = equation + residual.astype(np.float32)
             weight_error = rel_l2(reconstructed, wf)
 
             metadata = {
                 "version":2,"shape":[rows,cols],"dtype":"F16","tile_size":tile_size,
                 "tile_grid":[tile_rows,tile_cols],"equation_basis":"data_driven_fft2d_v1",
                 "basis_terms":"all_unique_2d_fourier_bins","model_terms_per_tile":k,"equation_family":"fft2d","tolerance":tol,
-                "mode":"original_weight_misses","tile_equations":tile_specs,
+                "mode":"fp16_delta_misses","tile_equations":tile_specs,
                 "error_limit_relative_l2":ERROR_LIMIT
             }
             blob = safetensors_blob(KEY,w.shape,metadata,shuffle_fp16(residual))
@@ -184,7 +191,7 @@ def main():
                 r0,r1=entry["rows"]; c0,c1=entry["cols"]
                 model=entry["terms"]
                 decoded_equation[r0:r1,c0:c1]=equation_from_model((r1-r0,c1-c0),model)
-            decoded_weight = np.where(miss,decoded_residual.astype(np.float32),decoded_equation)
+            decoded_weight = decoded_equation + decoded_residual.astype(np.float32)
             decode_error = rel_l2(decoded_weight,wf)
 
             # Equation-first tile GEMM plus correction only at residual misses.
@@ -199,7 +206,7 @@ def main():
                 for local in range(r1-r0):
                     nz=np.flatnonzero(m[local])
                     if nz.size:
-                        delta=rest[local,nz].astype(np.float32)-eq[local,nz]
+                        delta=rest[local,nz].astype(np.float32)
                         output[:,r0+local] += x[:,c0+nz] @ delta
             activation_error=rel_l2(output,reference_output)
             item={
@@ -231,7 +238,7 @@ def main():
         "storage_reduction_vs_shuffled_native_zstd":best["storage_reduction_vs_shuffled_native_zstd"],
         "runtime_seconds":time.time()-started,
         "pass":bool(valid),
-        "notes":"Data-driven per-tile 2-D FFT spectral search over every unique conjugate frequency pair. Each tile stores only selected frequency components and their fitted complex coefficients. Residual grid retains original FP16 misses; +0 denotes hits and -0 escapes true zero misses. Acceptance requires full compressed artifact smaller than byte-shuffled FP16+Zstd and weight/decode/activation relative L2 within 1.0%."
+        "notes":"Data-driven per-tile 2-D FFT spectral search over every unique conjugate frequency pair. Each tile stores only selected frequency components and their fitted complex coefficients. Residual grid stores FP16 W-W_eq deltas at misses; +0 denotes hits and -0 escapes a zero-valued delta miss. Acceptance requires full compressed artifact smaller than byte-shuffled FP16+Zstd and weight/decode/activation relative L2 within 1.0%."
     }
     Path("morph_olmoe_exact_pipeline_results.json").write_text(json.dumps(summary,indent=2))
     print(json.dumps({"stage":"complete","summary":summary},indent=2),flush=True)
