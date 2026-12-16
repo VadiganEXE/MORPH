@@ -9,6 +9,7 @@ on:
       - "src/morph/__init__.py"
       - "tests/test_equations.py"
       - "benchmarks/kimi_progressive_equations.py"
+      - "benchmarks/kimi_progressive_svd.py"
       - ".github/workflows/kimi-progressive-equations.yml"
 
 jobs:
