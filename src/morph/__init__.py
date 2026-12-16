@@ -3,6 +3,7 @@ from .equations import Equation, EquationCoverLinear, EquationCoverReport, fit_e
 from .inventor import InventedEquation, InventorReport, invent_equations
 from .low_rank import LowRankReport, LowRankResidualLinear, fit_low_rank_residual
 from .hybrid import HybridReport, decode_hybrid, fit_svd_equation_sparse
+from .masked import MaskedReport, decode_masked, fit_masked_svd_equation
 from .moe import (
     QWEN4_35B_A3B,
     Qwen4MoESpec,
@@ -26,6 +27,9 @@ __all__ = [
     "HybridReport",
     "decode_hybrid",
     "fit_svd_equation_sparse",
+    "MaskedReport",
+    "decode_masked",
+    "fit_masked_svd_equation",
     "QWEN4_35B_A3B",
     "Qwen4MoESpec",
     "SwiGLUExpert",
