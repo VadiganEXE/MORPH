@@ -40,6 +40,16 @@ class HybridReport:
     candidate_count: int
     equation_search_seconds: float
 
+    def decode(self) -> Tensor:
+        """Reconstruct from the stored SVD factors, equations, and sparse fixes."""
+        low_rank = (
+            self.u.to(torch.float64) * self.singular_values.to(torch.float64)
+        ) @ self.vh.to(torch.float64)
+        result = low_rank + _decode_equations(self.equations, self.shape)
+        if self.correction_indices.numel():
+            result.reshape(-1)[self.correction_indices] += self.correction_values.to(torch.float64)
+        return result.to(dtype=self.reconstruction.dtype)
+
     @property
     def compression_ratio(self) -> float:
         return self.original_compressed_bytes / max(self.compressed_payload_bytes, 1)
@@ -60,14 +70,14 @@ def _decode_equations(equations: tuple[InventedEquation, ...], shape: tuple[int,
 
 
 def _select_sparse_corrections(
-    residual: Tensor, allowed_error: float
+    residual: Tensor, allowed_error: float, reference_energy: float | None = None
 ) -> tuple[Tensor, Tensor]:
     flat = residual.reshape(-1)
     energy = flat.square()
     total_energy = float(energy.sum())
     if total_energy == 0.0:
         return torch.empty(0, dtype=torch.int64), torch.empty(0, dtype=torch.float32)
-    budget = (allowed_error ** 2) * total_energy
+    budget = (allowed_error ** 2) * (total_energy if reference_energy is None else reference_energy)
     order = torch.argsort(flat.abs(), descending=True)
     remaining = torch.cumsum(energy[order], dim=0)
     # Keep the smallest prefix whose omitted squared error is within budget.
@@ -130,7 +140,9 @@ def fit_svd_equation_sparse(
 
     # Select exact-position additive corrections. The remaining uncorrected
     # residual energy is explicitly bounded by the requested global error.
-    indices, values = _select_sparse_corrections(dense_residual, max_relative_error)
+    indices, values = _select_sparse_corrections(
+        dense_residual, max_relative_error, reference_energy=float(original.square().sum())
+    )
     reconstructed = low_rank + equation_prediction
     if indices.numel():
         reconstructed.reshape(-1)[indices] += values.to(torch.float64)
