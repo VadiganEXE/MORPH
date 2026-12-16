@@ -162,7 +162,7 @@ def main():
             metadata = {
                 "version":2,"shape":[rows,cols],"dtype":"F16","tile_size":tile_size,
                 "tile_grid":[tile_rows,tile_cols],"equation_basis":"data_driven_fft2d_v1",
-                "basis_terms":30,"model_terms_per_tile":k,"equation_family":"fft2d","tolerance":tol,
+                "basis_terms":"all_unique_2d_fourier_bins","model_terms_per_tile":k,"equation_family":"fft2d","tolerance":tol,
                 "mode":"original_weight_misses","tile_equations":tile_specs,
                 "error_limit_relative_l2":ERROR_LIMIT
             }
@@ -191,7 +191,7 @@ def main():
             output = np.zeros((x.shape[0],rows),dtype=np.float32)
             for entry in spec["tile_equations"]:
                 r0,r1=entry["rows"]; c0,c1=entry["cols"]
-                model=([int(t[0]) for t in entry["terms"]],[float(t[1]) for t in entry["terms"]])
+                model=entry["terms"]
                 eq=equation_from_model((r1-r0,c1-c0),model)
                 rest=decoded_residual[r0:r1,c0:c1]
                 m=rest.view(np.uint16)!=0
