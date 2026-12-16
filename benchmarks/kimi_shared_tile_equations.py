@@ -270,6 +270,48 @@ def unpack_indices12(payload: bytes, count: int) -> torch.Tensor:
     return torch.tensor(values, dtype=torch.long)
 
 
+
+def pack_delta_indices(indices: torch.Tensor) -> bytes:
+    ordered = indices.reshape(-1).to(torch.int64).sort().values.tolist()
+    out = bytearray()
+    previous = -1
+    for value in ordered:
+        delta = int(value) - previous
+        if delta <= 0:
+            raise ValueError("sparse indices must be unique and increasing")
+        previous = int(value)
+        while delta >= 0x80:
+            out.append((delta & 0x7F) | 0x80)
+            delta >>= 7
+        out.append(delta)
+    return bytes(out)
+
+
+def unpack_delta_indices(payload: bytes, count: int) -> torch.Tensor:
+    values = []
+    offset = 0
+    previous = -1
+    for _ in range(count):
+        delta = 0
+        shift = 0
+        while True:
+            if offset >= len(payload) or shift > 21:
+                raise ValueError("truncated or invalid sparse delta-index stream")
+            byte = payload[offset]
+            offset += 1
+            delta |= (byte & 0x7F) << shift
+            if byte < 0x80:
+                break
+            shift += 7
+        if delta <= 0:
+            raise ValueError("sparse delta index must be positive")
+        previous += delta
+        values.append(previous)
+    if offset != len(payload):
+        raise ValueError("sparse delta-index stream has trailing bytes")
+    return torch.tensor(values, dtype=torch.long)
+
+
 def build_sparse_correction(
     residual: torch.Tensor,
     tile: torch.Tensor,
