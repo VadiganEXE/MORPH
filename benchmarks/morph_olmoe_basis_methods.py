@@ -37,6 +37,26 @@ def pack(tensors, metadata, byte_shuffle=True):
 def compress(tensors, metadata):
     return zstd.ZstdCompressor(level=LEVEL,write_checksum=True,write_content_size=True).compress(pack(tensors,metadata))
 
+def unshuffle(data, count):
+    b=np.frombuffer(data,dtype=np.uint8)
+    if b.size != count*2: raise ValueError("invalid shuffled FP16 tensor length")
+    out=np.empty((count,2),dtype=np.uint8)
+    out[:,1]=b[:count]; out[:,0]=b[count:]
+    return out.view(np.float16)
+
+def decode_artifact(blob):
+    raw=zstd.ZstdDecompressor().decompress(blob)
+    hlen=struct.unpack("<Q",raw[:8])[0]
+    header=json.loads(raw[8:8+hlen])
+    payload=memoryview(raw)[8+hlen:]
+    decoded={}
+    for name,spec in header.items():
+        if name=="__metadata__": continue
+        a,b=spec["data_offsets"]
+        count=int(np.prod(spec["shape"]))
+        decoded[name]=unshuffle(payload[a:b],count).reshape(spec["shape"])
+    return decoded
+
 def get_tensor(index, expert):
     key=f"model.layers.{LAYER}.mlp.experts.{expert}.gate_proj.weight"
     shard=index["weight_map"].get(key)
@@ -104,7 +124,8 @@ def method_zero(w,x,base_native,base_shuf):
     tol=choose_tol(wf,wf)
     r,hit=residual_encode(w,tol)
     blob=compress({"residual":r},{"method":"zero-spike","tol":tol,"shape":list(w.shape),"residual_mode":"delta-from-zero","marker":"+0=hit, nonzero/-0=miss"})
-    decoded=residual_decode(r,np.zeros_like(wf))
+    stored=decode_artifact(blob)["residual"]
+    decoded=residual_decode(stored,np.zeros_like(wf))
     y0=activate(wf,x); y1=activate(decoded,x)
     return report("M1_zero_spike",blob,wf,decoded,y0,y1,hit,t)
 
@@ -118,7 +139,9 @@ def method_svd(w,x,base_native,base_shuf,k):
     r,hit=residual_encode(delta,tol)
     blob=compress({"coefficients":coeff,"basis":basis,"residual":r},
       {"method":"svd-row-basis","k":k,"tol":tol,"shape":list(w.shape),"equation":"coefficients @ basis","residual_mode":"delta","marker":"+0=hit, nonzero/-0=miss"})
-    decoded=residual_decode(r,eq)
+    stored=decode_artifact(blob)
+    decoded_eq=stored["coefficients"].astype(np.float32)@stored["basis"].astype(np.float32)
+    decoded=residual_decode(stored["residual"],decoded_eq)
     y0=activate(wf,x); y1=activate(decoded,x)
     return report(f"M2_svd_k{k}",blob,wf,decoded,y0,y1,hit,t,extra={"basis_bytes":coeff.nbytes+basis.nbytes})
 
@@ -169,13 +192,16 @@ def method_cross_expert(index,x,base_native,base_shuf):
           "shape":list(shape),"base":"shared_mean FP16 once","residual_mode":"W_expert-W_base delta",
           "marker":"+0=hit, nonzero/-0=miss"}
     blob=compress(tensors,meta)
-    # Aggregate Frobenius weight error and concatenated activation error.
-    err_sq=0.0; ref_sq=0.0
-    for (_,d,w) in abs_parts:
-        r,_=residual_encode(d,tol)
-        dec=residual_decode(r,base)
+    stored=decode_artifact(blob)
+    decoded_base=stored["shared_mean"].astype(np.float32)
+    # Reconstruct from the decompressed artifact bytes, not source-side arrays.
+    err_sq=0.0; ref_sq=0.0; ref_outputs=[]; dec_outputs=[]
+    for e,d,w in abs_parts:
+        dec=residual_decode(stored[f"expert_{e}_residual"],decoded_base)
         err_sq+=float(np.sum((dec-w.astype(np.float32)).astype(np.float64)**2))
         ref_sq+=float(np.sum(w.astype(np.float64)**2))
+        ref_outputs.append(activate(w.astype(np.float32),x))
+        dec_outputs.append(activate(dec,x))
     weight_err=math.sqrt(err_sq/max(ref_sq,1e-30))
     activation_err=rel(np.concatenate(dec_outputs,axis=1),np.concatenate(ref_outputs,axis=1))
     decode_err=weight_err
