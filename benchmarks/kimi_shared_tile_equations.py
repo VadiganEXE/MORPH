@@ -442,9 +442,9 @@ def main() -> None:
         if tr % 4 == 0:
             print(json.dumps({"stage": "tile_fit", "tile_row": tr, "tiles_done": tile_index}), flush=True)
 
-    # Shared residual equations: a low-rank dictionary across the tile axis.
-    # Each term is A[t,k] * B[k,i,j], so the same learned equation contributes
-    # to every tile while each tile stores only its small coefficient vector.
+    # Shared coefficient-field equations act across the complete tile grid.
+    # Each global polynomial predicts a local tile-equation coefficient; only
+    # the per-tile coefficient delta is stored when that prediction is imperfect.
     local_coeff_chunks = [bytes(tile_degrees)]
     for index, degree in enumerate(tile_degrees):
         terms = (degree + 1) * (degree + 2) // 2
@@ -454,11 +454,6 @@ def main() -> None:
     local_coeff_payload = b"".join(local_coeff_chunks)
     local_coeff_z = zlib.compress(local_coeff_payload, level=9)
 
-    original_residual_matrix = torch.stack(tile_raw_residuals).reshape(count, -1).float()
-    # Shared residual SVD did not improve storage in the preceding experiment.
-    # Keep this pass focused on lower-bit residual coding under the same error gate.
-    svd_u = svd_s = svd_v = None
-
     local_matrix = torch.empty_like(weight)
     for index, (tr, tc) in enumerate(positions.tolist()):
         degree = tile_degrees[index]
@@ -466,12 +461,6 @@ def main() -> None:
         base = (features[degree] @ tile_coeffs[index, :terms].double()).reshape(TILE, TILE).float()
         local_matrix[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE] = base + tile_residual_tensors[index]
     local_werr = relative_error(local_matrix, weight)
-    local_residual_stream = b"".join(tile_residuals)
-    local_residual_z = zlib.compress(local_residual_stream, level=9)
-    local_total = (
-        b"MORPHLOC1" + struct.pack("<II", len(local_coeff_z), len(local_residual_z))
-        + local_coeff_z + local_residual_z
-    )
     generator = torch.Generator().manual_seed(SEED + 9001)
     validation_x = torch.randn((64, cols), generator=generator)
     local_oerr = relative_error(F.linear(validation_x, local_matrix), F.linear(validation_x, weight))
