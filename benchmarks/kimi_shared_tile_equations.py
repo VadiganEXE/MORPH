@@ -170,6 +170,27 @@ def decode_tile_residual(
     raise ValueError(f"unknown residual encoding tag {payload[:1]!r}")
 
 
+
+def decode_shared_residual_factors(payload: bytes) -> tuple[torch.Tensor, torch.Tensor]:
+    if payload[:9] != b"MORPHSVD1":
+        raise ValueError("invalid shared residual factor payload magic")
+    offset = 9
+    tile_count, value_count, rank = struct.unpack_from("<III", payload, offset)
+    offset += 12
+    coeff_bytes = tile_count * rank * 2
+    basis_bytes = rank * value_count * 2
+    if len(payload) != offset + coeff_bytes + basis_bytes:
+        raise ValueError("shared residual factor payload length mismatch")
+    coeffs = torch.frombuffer(
+        bytearray(payload[offset:offset + coeff_bytes]), dtype=torch.float16
+    ).clone().reshape(tile_count, rank)
+    offset += coeff_bytes
+    basis = torch.frombuffer(
+        bytearray(payload[offset:offset + basis_bytes]), dtype=torch.float16
+    ).clone().reshape(rank, value_count)
+    return coeffs.float(), basis.float()
+
+
 def relative_error(a: torch.Tensor, b: torch.Tensor) -> float:
     return float((a.float() - b.float()).norm() / b.float().norm().clamp_min(1e-12))
 
@@ -197,10 +218,11 @@ def encode_coefficients(
         while (field_degree + 1) * (field_degree + 2) // 2 > active.numel():
             field_degree -= 1
         basis = grid_basis(rows, cols, field_degree, positions)
+        basis_pinv = torch.linalg.pinv(basis)
         term_count = (local_degree + 1) * (local_degree + 2) // 2
         for term in range(term_count):
             target = coefficients[active, term].double()
-            fitted = (torch.linalg.pinv(basis) @ target[:, None])[:, 0]
+            fitted = (basis_pinv @ target[:, None])[:, 0]
             fitted16 = fitted.to(torch.float16)
             shared = (basis @ fitted16.double()).float()
             delta16 = (target.float() - shared).to(torch.float16)
@@ -399,6 +421,7 @@ def main() -> None:
             matrix_hat = torch.empty_like(weight)
             used_shared = 0
             native_fallbacks = 0
+            shared_row_mask: list[bool] = []
             effective_coeffs = factor_coeffs.clone()
             for index, (tr, tc) in enumerate(positions.tolist()):
                 degree = tile_degrees[index]
@@ -424,12 +447,14 @@ def main() -> None:
                         residual_hat_used = decoded
                         shared_used = shared_tile
                         used_shared += 1
+                        shared_row_mask.append(True)
                     else:
                         tagged = original_payload
                         residual_hat_used = original_residual_hat
                         shared_used = torch.zeros_like(shared_tile)
                         effective_coeffs[index].zero_()
                         native_fallbacks += int(original_payload[:1] == b"N")
+                        shared_row_mask.append(False)
                 else:
                     tagged = original_payload
                     residual_hat_used = original_residual_hat
@@ -438,6 +463,7 @@ def main() -> None:
                         native_fallbacks += 1
                     if rank > 0:
                         effective_coeffs[index].zero_()
+                    shared_row_mask.append(False)
 
                 tile_hat = base + shared_used + residual_hat_used
                 matrix_hat[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE] = tile_hat
@@ -451,13 +477,28 @@ def main() -> None:
             residual_stream = b"".join(residual_payloads)
             residual_z = zlib.compress(residual_stream, level=9)
             if rank == 0:
+                actual_rank = 0
                 factor_payload = b""
             else:
+                active_columns = effective_coeffs.abs().sum(dim=0) > 0
+                actual_rank = int(active_columns.sum())
+                stored_coeffs = effective_coeffs[:, active_columns].contiguous()
+                stored_basis = factor_basis[active_columns].contiguous()
                 factor_payload = (
-                    b"MORPHSVD1" + struct.pack("<III", count, TILE*TILE, rank)
-                    + effective_coeffs.contiguous().view(torch.uint8).numpy().tobytes()
-                    + factor_basis.contiguous().view(torch.uint8).numpy().tobytes()
+                    b"MORPHSVD1" + struct.pack("<III", count, TILE*TILE, actual_rank)
+                    + stored_coeffs.view(torch.uint8).numpy().tobytes()
+                    + stored_basis.view(torch.uint8).numpy().tobytes()
                 )
+                decoded_factor_coeffs, decoded_factor_basis = decode_shared_residual_factors(factor_payload)
+                if not torch.equal(decoded_factor_coeffs, stored_coeffs.float()):
+                    raise AssertionError("shared residual coefficient payload failed round-trip")
+                if not torch.equal(decoded_factor_basis, stored_basis.float()):
+                    raise AssertionError("shared residual basis payload failed round-trip")
+                decoded_shared = decoded_factor_coeffs @ decoded_factor_basis
+                for index, active in enumerate(shared_row_mask):
+                    expected_shared = shared_matrix[index] if active else torch.zeros_like(shared_matrix[index])
+                    if not torch.allclose(decoded_shared[index], expected_shared, atol=1e-5, rtol=1e-5):
+                        raise AssertionError("shared residual equation payload changed a tile contribution")
             factor_z = zlib.compress(factor_payload, level=9) if factor_payload else b""
             total_payload = (
                 b"MORPHMAT2"
@@ -481,7 +522,7 @@ def main() -> None:
             if weight_error <= ERROR_LIMIT and output_error <= ERROR_LIMIT:
                 candidate = {
                     "global_degree": global_degree,
-                    "shared_residual_rank": rank,
+                    "shared_residual_rank": actual_rank,
                     "weight_error": weight_error,
                     "activation_error": output_error,
                     "shared_equation_bytes_zlib": len(shared_coeff_z),
@@ -489,10 +530,10 @@ def main() -> None:
                     "residual_bytes_zlib": len(residual_z),
                     "total_bytes": total_bytes,
                     "shared_meta": {
-                        "shared_equations": shared_meta["shared_equations"] + rank,
+                        "shared_equations": shared_meta["shared_equations"] + actual_rank,
                         "shared_equation_parameters": (
                             shared_meta["shared_equation_parameters"]
-                            + effective_coeffs.numel() + factor_basis.numel()
+                            + (effective_coeffs[:, active_columns].numel() + factor_basis[active_columns].numel() if rank else 0)
                         ),
                         "tile_coefficient_deltas": shared_meta["tile_coefficient_deltas"],
                     },
