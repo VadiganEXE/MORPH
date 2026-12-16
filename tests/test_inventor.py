@@ -20,6 +20,10 @@ def test_invents_unseen_sinusoidal_equation_and_reduces_residual():
         "validation_error": report.validation_error,
         "equation_bytes": report.equation_bytes,
         "residual_bytes": report.residual_bytes,
+        "residual_compressed_bytes": report.residual_compressed_bytes,
+        "original_compressed_bytes": report.original_compressed_bytes,
+        "represented_compressed_bytes": report.represented_compressed_bytes,
+        "storage_ratio_vs_zlib": report.storage_ratio_vs_zlib,
         "represented_bytes": report.represented_bytes,
         "original_bytes": report.original_bytes,
         "storage_ratio": report.storage_ratio,
@@ -55,3 +59,4 @@ def test_equation_payload_and_residual_accounting_are_explicit():
     assert report.original_bytes == weight.numel() * 2
     assert report.residual_bytes == weight.numel() * 2
     assert report.represented_bytes == report.equation_bytes + report.residual_bytes
+    assert report.represented_compressed_bytes == report.equation_bytes + report.residual_compressed_bytes
