@@ -25,6 +25,7 @@ from kimi_tile_mixed_search import (
     TILE,
     output_relative_error,
     poly_features,
+    fit_svd_polynomial_factors,
     quantize_e2m1_residual,
 )
 
@@ -62,6 +63,17 @@ def evaluate_tile(
     for degree in DEGREES:
         base, base_bytes = polynomial_approximation(tile, degree, prepared)
         candidates.append((f"coordinate_polynomial_degree_{degree}", base, base_bytes))
+
+    svd_factors = torch.linalg.svd(tile, full_matrices=False)
+    for rank, degree in ((2, 2), (2, 3), (2, 4), (4, 2)):
+        base, base_bytes = fit_svd_polynomial_factors(
+            tile, rank, degree, svd_factors
+        )
+        candidates.append((
+            f"svd{rank}_polynomial_factors_degree_{degree}",
+            base,
+            base_bytes,
+        ))
 
     evaluated = []
     for name, base, base_bytes in candidates:
@@ -106,7 +118,7 @@ def main() -> None:
         "bundle": BUNDLE,
         "tile_size": TILE,
         "coverage": "every tile in each full source matrix; no tile sampling",
-        "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "coordinate_polynomial_degree_4", "coordinate_polynomial_degree_5"],
+        "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "coordinate_polynomial_degree_4", "coordinate_polynomial_degree_5", "svd2_polynomial_factors_degree_2", "svd2_polynomial_factors_degree_3", "svd2_polynomial_factors_degree_4", "svd4_polynomial_factors_degree_2"],
         "residual_format": "E2M1 4-bit codes + E8M0 group-of-32 scales; zlib level 9 only when smaller",
         "error_limit": ERROR_LIMIT,
         "activation_test": f"{BATCH} seeded Gaussian vectors per tile; synthetic activation distribution, not model-captured activations",
