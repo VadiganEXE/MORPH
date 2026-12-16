@@ -273,6 +273,37 @@ def _fit(
             best_state = (c.detach().clone(), affine.detach().clone())
     if best_state is None:
         raise ValueError("candidate produced non-finite values")
+    # Quasi-Newton refinement removes the slow tail of Adam's convergence,
+    # which matters because tiny coefficient errors can leave a dense residual.
+    refinement = torch.optim.LBFGS(
+        parameters,
+        lr=0.8,
+        max_iter=25,
+        tolerance_grad=1e-12,
+        tolerance_change=1e-14,
+        line_search_fn="strong_wolfe",
+    )
+
+    def closure() -> Tensor:
+        refinement.zero_grad(set_to_none=True)
+        raw = _evaluate(structure, xy[train], c)
+        loss = (affine[0] * raw + affine[1] - target[train]).square().mean()
+        if torch.isfinite(loss):
+            loss.backward()
+        return loss
+
+    try:
+        refinement.step(closure)
+        with torch.no_grad():
+            refined_loss = float(
+                (affine[0] * _evaluate(structure, xy[train], c) + affine[1]
+                 - target[train]).square().mean()
+            )
+        if math.isfinite(refined_loss) and refined_loss < best_loss:
+            best_state = (c.detach().clone(), affine.detach().clone())
+    except (RuntimeError, ValueError):
+        pass
+
     c_best, a_best = best_state
     raw_all = _evaluate(structure, xy, c_best)
     prediction = a_best[0] * raw_all + a_best[1]
