@@ -32,6 +32,13 @@ jobs:
           MORPH_TILE_GRID: "2"
           MORPH_RESULT_SUFFIX: "_128"
         run: PYTHONPATH=src:benchmarks python benchmarks/kimi_tile_mixed_search.py
+      - name: Benchmark mixed equation search on centered 256x256 Kimi tiles
+        env:
+          HF_HUB_ENABLE_HF_TRANSFER: "0"
+          MORPH_TILE_SIZE: "256"
+          MORPH_TILE_GRID: "1"
+          MORPH_RESULT_SUFFIX: "_256"
+        run: PYTHONPATH=src:benchmarks python benchmarks/kimi_tile_mixed_search.py
       - name: Validate polynomial plus MXFP4 residual on every tile of ten full matrices
         env:
           HF_HUB_ENABLE_HF_TRANSFER: "0"
@@ -44,6 +51,8 @@ jobs:
             kimi_tile_mixed_search_results.md
             kimi_tile_mixed_search_128_results.json
             kimi_tile_mixed_search_128_results.md
+            kimi_tile_mixed_search_256_results.json
+            kimi_tile_mixed_search_256_results.md
             kimi_full_matrix_tile_results.json
             kimi_full_matrix_tile_results.md
           if-no-files-found: error
