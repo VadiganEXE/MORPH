@@ -172,6 +172,23 @@ def evaluate_tile(
                 "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and output_error <= ERROR_LIMIT,
                 "residual_layout": layout,
             })
+    native_bytes = tile.numel() // 2 + tile.numel() // 32
+    evaluated.append({
+        "method": "native_mxfp4_passthrough",
+        "residual_quantizer": "native_mxfp4",
+        "base_bytes": 0,
+        "residual_bytes": native_bytes,
+        "encoded_bytes": native_bytes,
+        "native_mxfp4_bytes": native_bytes,
+        "ratio_vs_native_mxfp4": 1.0,
+        "relative_weight_error": 0.0,
+        "relative_activation_output_error": 0.0,
+        "estimated_base_macs": 0,
+        "estimated_total_macs_including_dense_residual": tile.numel(),
+        "estimated_compute_ratio_vs_dense": 1.0,
+        "meets_95pct_accuracy": True,
+        "residual_layout": {"format": "native_mxfp4_passthrough"},
+    })
     valid = [item for item in evaluated if item["meets_95pct_accuracy"]]
     if not valid:
         return min(
