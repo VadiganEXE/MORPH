@@ -88,23 +88,6 @@ def estimate_base_macs(method: str, n: int) -> int:
     return 0
 
 
-def residual_sequence_candidates(
-    tile: torch.Tensor,
-    prepared: dict[int, tuple[torch.Tensor, torch.Tensor]],
-) -> list[tuple[str, torch.Tensor, int]]:
-    first, first_bytes = polynomial_approximation(tile, 1, prepared)
-    residual = tile - first
-    proposals = []
-    for fraction in (0.01, 0.02, 0.05, 0.10):
-        second, second_bytes = fit_dct_sparse(residual, fraction)
-        proposals.append((
-            f"polynomial_degree_1_then_dct_{fraction:.2f}",
-            first + second,
-            first_bytes + second_bytes,
-        ))
-    return proposals
-
-
 def evaluate_tile(
     tile: torch.Tensor,
     x: torch.Tensor,
