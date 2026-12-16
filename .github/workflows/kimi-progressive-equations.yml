@@ -25,14 +25,20 @@ jobs:
       - run: python -m pip install -e ".[test]" safetensors huggingface_hub hf_xet
       - name: Run tests
         run: PYTHONPATH=src pytest -q
-      - name: Benchmark progressive equation capture on ten real Kimi tiles
+      - name: Benchmark modular equation discovery on ten real Kimi tiles
         env:
           HF_HUB_ENABLE_HF_TRANSFER: "0"
         run: PYTHONPATH=src:benchmarks python benchmarks/kimi_progressive_equations.py
+      - name: Benchmark incremental rank-one equations on ten real Kimi tiles
+        env:
+          HF_HUB_ENABLE_HF_TRANSFER: "0"
+        run: PYTHONPATH=src:benchmarks python benchmarks/kimi_progressive_svd.py
       - uses: actions/upload-artifact@v4
         with:
           name: kimi-progressive-equation-results
           path: |
             kimi_progressive_equation_results.json
             kimi_progressive_equation_results.md
+            kimi_progressive_svd_results.json
+            kimi_progressive_svd_results.md
           if-no-files-found: error
