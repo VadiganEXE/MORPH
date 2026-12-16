@@ -238,7 +238,7 @@ def load_kimi_tile():
     vals=FP4[nibbles.astype(np.int64)]
     scales=np.exp2(s.astype(np.float64)-127.0)
     scales=np.repeat(scales,32,axis=1)
-    return (vals*scales).astype(np.float32),{"packed_bytes":int(p.nbytes),"scale_bytes":int(s.nbytes),"native_payload_bytes":int(p.nbytes+s.nbytes)}
+    return (vals*scales).astype(np.float32),{"packed_bytes":int(p.nbytes),"scale_bytes":int(s.nbytes),"native_payload_bytes":int(p.nbytes+s.nbytes),"native_payload":p.tobytes()+s.tobytes()}
 
 def main():
     torch.set_num_threads(2)
@@ -254,6 +254,8 @@ def main():
     kimi,kmeta=load_kimi_tile()
     kbase=raw(kimi.astype(np.float32))
     kbase_z=len(ZC.compress(kbase))
+    kimi_native_zlib=len(zlib.compress(kmeta["native_payload"],9))
+    kimi_native_zstd=len(ZC.compress(kmeta["native_payload"]))
     all_results["kimi_native_tile"]=evaluate(kimi,"native MXFP4/E8M0 dequantized FP32 exact reference",
       "Kimi K3.1 Pro","layer1.expert0.w1",(128,128),
       f"native MXFP4+E8M0={kmeta['native_payload_bytes']} bytes; FP32-dequant zstd={kbase_z}")
