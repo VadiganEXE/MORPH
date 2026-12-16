@@ -115,31 +115,44 @@ def coordinate_assignment(x, starts, steps, maxk):
 
 def decode_payload(payload, dtype):
     pos=0
-    magic,count,mode_id,_=struct.unpack_from("<4sBBH",payload,pos); pos+=8
-    if magic!=b"MAE1": raise ValueError("bad arithmetic payload magic")
+    magic,count,mode_id,_=struct.unpack_from('<4sBBH',payload,pos); pos+=8
+    if magic!=b'MAE1': raise ValueError('bad arithmetic payload magic')
     starts=[]; steps=[]; maxk=[]
     for _ in range(count):
-        a,b,c=struct.unpack_from("<ddI",payload,pos); pos+=20
+        a,b,c=struct.unpack_from('<ddI',payload,pos); pos+=20
         starts.append(a); steps.append(b); maxk.append(c)
-    n,nres,coord_bits,owner_bits,kbits,route_len=struct.unpack_from("<IIIIII",payload,pos); pos+=24
-    clen,=struct.unpack_from("<I",payload,pos); pos+=4
+    n,nres,coord_bits,owner_bits,kbits,route_len=struct.unpack_from('<IIIIII',payload,pos); pos+=24
+    clen,=struct.unpack_from('<I',payload,pos); pos+=4
     coord_blob=payload[pos:pos+clen]; pos+=clen
+    vlen,=struct.unpack_from('<I',payload,pos); pos+=4
+    value_blob=payload[pos:pos+vlen]; pos+=vlen
+    rlen,=struct.unpack_from('<I',payload,pos); pos+=4
+    route=payload[pos:pos+rlen]
+    if rlen!=route_len or pos+rlen!=len(payload): raise ValueError('payload length mismatch')
+    starts=np.asarray(starts,dtype=np.float64); steps=np.asarray(steps,dtype=np.float64); maxk=np.asarray(maxk,dtype=np.int64)
+    ix=np.arange(n,dtype=np.uint64)
+    if mode_id==3:
+        if clen!=0 or rlen!=0 or vlen!=n*np.dtype(dtype).itemsize: raise ValueError('invalid zero_grid payload lengths')
+        grid=np.frombuffer(byte_plane_unshuffle(value_blob,np.dtype(dtype).itemsize),dtype=dtype).copy()
+        if grid.size!=n: raise ValueError('zero_grid element count mismatch')
+        hit_mask=np.isnan(grid)
+        if int((~hit_mask).sum())!=nres: raise ValueError('zero_grid residual count mismatch')
+        owner=(ix%count).astype(np.int64)
+        k=((ix//count)%(maxk[owner]+1)).astype(np.int64)
+        pred=(starts[owner]+steps[owner]*k).astype(dtype)
+        decoded=grid.copy(); decoded[hit_mask]=pred[hit_mask]
+        return decoded
     if mode_id==2:
         residual_idx=np.flatnonzero(unpack_bits(coord_blob,n,1)).astype(np.int64)
-        if residual_idx.size!=nres: raise ValueError("residual bitmap count mismatch")
+        if residual_idx.size!=nres: raise ValueError('residual bitmap count mismatch')
     else:
         residual_idx=unpack_bits(coord_blob,nres,coord_bits).astype(np.int64)
-    vlen,=struct.unpack_from("<I",payload,pos); pos+=4
-    residual=np.frombuffer(payload[pos:pos+vlen],dtype=dtype).copy(); pos+=vlen
-    rlen,=struct.unpack_from("<I",payload,pos); pos+=4
-    route=payload[pos:pos+rlen]
-    if rlen!=route_len or pos+rlen!=len(payload): raise ValueError("payload length mismatch")
+    residual=np.frombuffer(value_blob,dtype=dtype).copy()
+    if mode_id not in (0,1,2): raise ValueError('unknown arithmetic payload mode')
     matched_mask=np.ones(n,dtype=bool); matched_mask[residual_idx]=False
     matched_count=int(matched_mask.sum())
-    starts=np.asarray(starts,dtype=np.float64); steps=np.asarray(steps,dtype=np.float64); maxk=np.asarray(maxk,dtype=np.int64)
     decoded=np.empty(n,dtype=dtype)
-    ix=np.arange(n,dtype=np.uint64)
-    if mode_id in (0,2,3):
+    if mode_id in (0,2):
         owner=(ix%count).astype(np.int64)
         k=((ix//count)%(maxk[owner]+1)).astype(np.int64)
         pred=starts[owner]+steps[owner]*k
@@ -152,7 +165,6 @@ def decode_payload(payload, dtype):
         decoded[matched_mask]=pred.astype(dtype)
     decoded[residual_idx]=residual
     return decoded
-
 
 def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
     n=x.size
@@ -170,32 +182,36 @@ def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
     owner_bits=max(1,math.ceil(math.log2(len(steps))))
     kbits=max(1,int(math.ceil(math.log2(int(max(maxk))+1))))
     bank=bytearray()
-    mode_id={"coordinate":0,"step_indexed":1,"bitmap_coordinate":2,"zero_grid":3}[mode]
-    bank += struct.pack("<4sBBH",b"MAE1",len(steps),mode_id,0)
-    for s,st,mk in zip(starts,steps,maxk):
-        bank += struct.pack("<ddI",float(s),float(st),int(mk))
-    # Explicit residual coordinates + exact source-dtype values (FP32 for Kimi).
+    mode_id={'coordinate':0,'step_indexed':1,'bitmap_coordinate':2,'zero_grid':3}[mode]
+    bank += struct.pack('<4sBBH',b'MAE1',len(steps),mode_id,0)
+    for s,st,mk in zip(starts,steps,maxk): bank += struct.pack('<ddI',float(s),float(st),int(mk))
     coord_bits=max(1,math.ceil(math.log2(max(n,2))))
-    if mode=="bitmap_coordinate":
-        presence=np.zeros(n,dtype=np.uint8)
-        presence[residual_idx]=1
-        residual_coord=pack_bits(presence,1)
+    if mode=='zero_grid':
+        if not np.isfinite(x).all(): raise ValueError('zero_grid requires finite source weights; NaN is reserved as the in-band equation-hit marker')
+        grid=x.copy()
+        grid[matched]=np.array(np.nan,dtype=x.dtype)
+        residual_coord=b''
+        residual_blob=byte_plane_shuffle(raw(grid),np.dtype(x.dtype).itemsize)
+        route=b''
     else:
-        residual_coord=pack_bits(residual_idx,coord_bits)
-    residual_blob=raw(residual_vals.astype(x.dtype,copy=False))
-    if mode=="step_indexed":
-        # Owner and k only for matched weights; residuals are implicit by coordinate list.
-        route=pack_bits(owner[matched],owner_bits)+pack_bits(k[matched],kbits)
-    else:
-        route=b""
+        if mode=='bitmap_coordinate':
+            presence=np.zeros(n,dtype=np.uint8); presence[residual_idx]=1
+            residual_coord=pack_bits(presence,1)
+        else: residual_coord=pack_bits(residual_idx,coord_bits)
+        residual_blob=raw(residual_vals.astype(x.dtype,copy=False))
+        if mode=='step_indexed': route=pack_bits(owner[matched],owner_bits)+pack_bits(k[matched],kbits)
+        else: route=b''
     payload=(bytes(bank)+struct.pack("<IIIIII",n,len(residual_idx),coord_bits,owner_bits,kbits,len(route))
              +struct.pack("<I",len(residual_coord))+residual_coord
              +struct.pack("<I",len(residual_blob))+residual_blob
              +struct.pack("<I",len(route))+route)
     # Exact residual + approximate equation decoder round-trip.
     decoded=decode_payload(payload,x.dtype)
-    if not np.array_equal(decoded[~matched],x[~matched]):
-        raise AssertionError("serialized exact residual round-trip failed")
+    if mode=='zero_grid':
+        if not np.array_equal(decoded[~matched].view(np.uint8),x[~matched].view(np.uint8)):
+            raise AssertionError('zero_grid residual bitwise round-trip failed')
+    elif not np.array_equal(decoded[~matched],x[~matched]):
+        raise AssertionError('serialized exact residual round-trip failed')
     error=rel_l2(x,decoded)
     return {
       "mode":mode,"tolerance":float(tolerance),"hit_count":int(matched.sum()),
@@ -205,7 +221,7 @@ def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
       "routing_bytes":len(route),"serialized_bytes":len(payload),
       "zlib_bytes":len(zlib.compress(payload,9)),"zstd_bytes":len(ZC.compress(payload)),
       "relative_l2_error":error,"within_error_budget":bool(error<=ERROR_BUDGET+1e-12),
-      "decoder_residual_exact":bool(np.array_equal(decoded[~matched],x[~matched])),"serialized_decoder_validated":True,
+      "decoder_residual_exact":bool(np.array_equal(decoded[~matched].view(np.uint8),x[~matched].view(np.uint8)) if mode=="zero_grid" else np.array_equal(decoded[~matched],x[~matched])),"serialized_decoder_validated":True,
       "equation_hits":[int(np.sum(matched & (owner==i))) for i in range(len(steps))],
       "equation_hit_rates":[float(np.sum(matched & (owner==i))/max(1,np.sum(owner==i))) for i in range(len(steps))],"equation_hit_rates_percent":[100.0*float(np.sum(matched & (owner==i))/max(1,np.sum(owner==i))) for i in range(len(steps))]
     }
