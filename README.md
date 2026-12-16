@@ -194,6 +194,54 @@ synthetic 4.09× result must not be generalized to trained weights. The next
 work needs better candidate features or a different representation of the
 post-SVD residual, while retaining exact byte-cost accounting.
 
+## Tolerance-window mask + absolute overrides
+
+A second decoder experiment is available as `morph.masked.fit_masked_svd_equation`.
+It implements the bulk-mask form:
+
+```
+base = truncated_SVD(W) + equation(post_SVD_residual)
+W_hat = base * (1 - override_mask) + override_values
+```
+
+The mask is bit-packed (one bit per matrix position). At masked positions,
+the payload stores the **original weight**, not a delta. The decoder therefore
+suppresses a bad equation prediction completely before inserting the exact
+replacement. This is the unambiguous override behavior: an equation prediction
+of 7 cannot leak into a position whose original value is 2.
+
+The implementation chooses the largest tolerance threshold `epsilon` whose
+uncorrected errors stay within the requested whole-matrix relative Frobenius
+budget. `hit_rate` is the fraction of positions that need no override.
+It is a storage diagnostic, not a claim that model quality is unchanged.
+The serialized payload includes the FP32 SVD factors, equation records,
+packed mask, and source-dtype absolute override values. `decode()` reads the
+serialized payload and reconstructs the matrix independently.
+
+Example:
+
+```python
+from morph import fit_masked_svd_equation
+
+report = fit_masked_svd_equation(
+    weight_matrix,
+    rank=8,
+    max_relative_error=0.01,
+)
+print("equation hit rate:", report.hit_rate)
+print("overrides:", report.override_count)
+print("epsilon:", report.epsilon)
+print("compressed bytes:", report.compressed_payload_bytes)
+print("zlib baseline:", report.original_compressed_bytes)
+print("ratio:", report.compression_ratio)
+assert report.decode().shape == weight_matrix.shape
+```
+
+The hit-rate claim must be read alongside the epsilon and reconstruction
+error. A high hit rate at a large epsilon can hide unacceptable perturbations.
+For neural-network use, the next validation stage is layer-output error and
+task-level evaluation on the actual model, not just weight-space error.
+
 ## Core API
 
 ```python
