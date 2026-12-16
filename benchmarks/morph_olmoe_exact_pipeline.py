@@ -232,7 +232,9 @@ def main():
                 r0,r1=entry["rows"]; c0,c1=entry["cols"]
                 model=entry["terms"]
                 decoded_equation[r0:r1,c0:c1]=equation_from_model((r1-r0,c1-c0),model)
-            decoded_weight = decoded_equation + decoded_residual.astype(np.float32)
+            # +0 is an equation hit; every other bit pattern (including -0)
+            # is an original-value miss and must decode to W_res, not W_eq+W_res.
+            decoded_weight = np.where(miss, decoded_residual.astype(np.float32), decoded_equation)
             decode_error = rel_l2(decoded_weight,wf)
 
             # Equation-first tile GEMM plus correction only at residual misses.
