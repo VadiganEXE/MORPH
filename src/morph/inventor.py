@@ -482,3 +482,61 @@ def invent_equations(
         candidate_count=candidate_count,
         validation_error=validation_error,
     )
+
+
+def decode_equation(payload: bytes) -> InventedEquation:
+    """Decode the exact prefix-bytecode emitted by encode_equation."""
+    names = {
+        0: "x", 1: "y", 2: "c", 3: "add", 4: "sub", 5: "mul", 6: "div",
+        7: "sin", 8: "cos", 9: "tanh", 10: "abs", 11: "square", 12: "cube",
+        13: "sqrtabs", 14: "logabs", 15: "expneg",
+    }
+    unary = set(_UNARY)
+    binary = set(_BINARY)
+
+    def read_node(offset: int) -> tuple[Expr, int]:
+        if offset >= len(payload):
+            raise ValueError("truncated equation bytecode")
+        opcode = payload[offset]
+        offset += 1
+        if opcode not in names:
+            raise ValueError(f"unknown equation opcode: {opcode}")
+        op = names[opcode]
+        if op == "c":
+            if offset + 2 > len(payload):
+                raise ValueError("truncated equation constant reference")
+            index = struct.unpack_from("<H", payload, offset)[0]
+            return ("c", index), offset + 2
+        if op in ("x", "y"):
+            return (op,), offset
+        if op in unary:
+            child, offset = read_node(offset)
+            return (op, child), offset
+        if op in binary:
+            left, offset = read_node(offset)
+            right, offset = read_node(offset)
+            return (op, left, right), offset
+        raise ValueError(f"invalid equation opcode: {opcode}")
+
+    structure, offset = read_node(0)
+    if offset + 2 > len(payload):
+        raise ValueError("truncated equation constant count")
+    constant_count = struct.unpack_from("<H", payload, offset)[0]
+    offset += 2
+    constants_size = constant_count * 8
+    if offset + constants_size + 16 != len(payload):
+        raise ValueError("equation payload length does not match its header")
+    constants = struct.unpack_from(f"<{constant_count}d", payload, offset) if constant_count else ()
+    offset += constants_size
+    scale, bias = struct.unpack_from("<dd", payload, offset)
+    constant_tuple = tuple(float(value) for value in constants)
+    return InventedEquation(
+        expression=f"{scale:.6g}*({_render(structure, constant_tuple)})+{bias:.6g}",
+        structure=structure,
+        constants=constant_tuple,
+        scale=scale,
+        bias=bias,
+        train_r2=0.0,
+        validation_r2=0.0,
+        complexity=_count(structure),
+    )
