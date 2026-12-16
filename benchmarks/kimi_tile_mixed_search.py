@@ -56,6 +56,33 @@ def pack_signed_codes(q: torch.Tensor, bits: int, qmax: int) -> bytes:
     return bytes(packed.to(torch.uint8).tolist())
 
 
+def unpack_signed_codes(payload: bytes, count: int, bits: int, qmax: int) -> torch.Tensor:
+    packed = torch.tensor(list(payload), dtype=torch.int64)
+    positions = torch.arange(count, dtype=torch.int64) * bits
+    byte_indices = torch.div(positions, 8, rounding_mode="floor")
+    offsets = positions.remainder(8)
+    codes = (packed[byte_indices] >> offsets) & ((1 << bits) - 1)
+    crossing = offsets + bits > 8
+    if bool(crossing.any()):
+        high = packed[byte_indices[crossing] + 1] << (8 - offsets[crossing])
+        codes[crossing] |= high & ((1 << bits) - 1)
+    return codes - qmax
+
+
+def validate_bitpacking() -> None:
+    generator = torch.Generator().manual_seed(SEED)
+    for bits in (1, 2, 3, 4, 8):
+        qmax = (1 << (bits - 1)) - 1 if bits > 1 else 0
+        if bits == 1:
+            values = torch.randint(0, 2, (257,), generator=generator, dtype=torch.int64)
+        else:
+            values = torch.randint(-qmax, qmax + 1, (257,), generator=generator, dtype=torch.int64)
+        packed = pack_signed_codes(values, bits, qmax)
+        decoded = unpack_signed_codes(packed, values.numel(), bits, qmax)
+        if not torch.equal(values, decoded):
+            raise AssertionError(f"{bits}-bit residual packing failed round-trip")
+
+
 def quantize_residual(
     residual: torch.Tensor, bits: int, scale_format: str
 ) -> tuple[torch.Tensor, int, dict]:
@@ -306,6 +333,7 @@ def evaluate_tile(weight: torch.Tensor, x: torch.Tensor) -> dict:
 def main() -> None:
     torch.set_num_threads(1)
     torch.manual_seed(SEED)
+    validate_bitpacking()
     path = hf_hub_download(repo_id=REPO, filename=BUNDLE, repo_type="model")
     result = {
         "dataset": REPO,
