@@ -191,6 +191,31 @@ def _mutate(parent: Expr, parent_constants: list[float], rng: random.Random) -> 
     return candidate, constants
 
 
+def _encode_node(node: Expr, output: bytearray) -> None:
+    opcodes = {"x": 0, "y": 1, "c": 2, "add": 3, "sub": 4, "mul": 5,
+               "div": 6, "sin": 7, "cos": 8, "tanh": 9, "abs": 10,
+               "square": 11, "cube": 12, "sqrtabs": 13, "logabs": 14,
+               "expneg": 15}
+    output.append(opcodes[node[0]])
+    if node[0] == "c":
+        output.extend(struct.pack("<H", node[1]))
+    else:
+        for child in node[1:]:
+            if isinstance(child, tuple):
+                _encode_node(child, output)
+
+
+def encode_equation(equation: InventedEquation) -> bytes:
+    """Exact binary encoding used for equation storage accounting."""
+    output = bytearray()
+    _encode_node(equation.structure, output)
+    output.extend(struct.pack("<H", len(equation.constants)))
+    for value in equation.constants:
+        output.extend(struct.pack("<d", value))
+    output.extend(struct.pack("<dd", equation.scale, equation.bias))
+    return bytes(output)
+
+
 def _fit(
     structure: Expr,
     initial_constants: list[float],
@@ -363,7 +388,7 @@ def invent_equations(
     residual_bytes = residual_cast.numel() * source_element_bytes
     equation_bytes += 8 * 2  # per-equation affine/record framing allowance
     represented_bytes = equation_bytes + residual_bytes
-    relative_error = float(torch.linalg.vector_norm((reconstruction + residual).reshape(shape) - original) /
+    relative_error = float(torch.linalg.vector_norm((reconstruction + decoded_residual).reshape(shape) - original) /
                            torch.linalg.vector_norm(original).clamp_min(1e-30))
     validation_error = math.sqrt(float(residual[valid].square().sum()) /
                                  max(float(target0[valid].square().sum()), 1e-30))
