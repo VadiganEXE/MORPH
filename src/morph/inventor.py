@@ -396,7 +396,10 @@ def invent_equations(
                 # materially better equation solely on byte count.
                 if equation.validation_r2 <= min_validation_r2 or equation.train_r2 <= 0:
                     continue
-                score = equation.validation_r2 / max(encoded_bytes, 1)
+                # Held-out fit is the primary objective; serialized size is a
+                # modest MDL penalty rather than a ratio that can prefer a
+                # noticeably worse fit just because it saves a few bytes.
+                score = equation.validation_r2 - 1e-5 * encoded_bytes
                 item = (score, equation, prediction, encoded_bytes, structure, list(equation.constants))
                 generation_scored.append(item)
             generation_scored.sort(key=lambda item: item[0], reverse=True)
