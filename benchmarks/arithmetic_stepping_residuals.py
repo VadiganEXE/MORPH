@@ -252,10 +252,12 @@ def main():
     baseline_raw=olmo.nbytes
     baseline_z=len(ZC.compress(raw(olmo)))
     # Benchmark both a 128x128 tile and the entire expert projection.
-    all_results["olmoe_tile"]=evaluate(olmo[:128,:128],dtype,"OLMoE-1B-7B-0125",key,(128,128),
-       f"FP16 raw={128*128*2}; full-tensor zstd={baseline_z}")
+    tile=olmo[:128,:128]
+    tile_raw=raw(tile)
+    all_results["olmoe_tile"]=evaluate(tile,dtype,"OLMoE-1B-7B-0125",key,(128,128),
+       "FP16 128x128 tile",len(tile_raw),len(zlib.compress(tile_raw,9)),len(ZC.compress(tile_raw)))
     all_results["olmoe_full"]=evaluate(olmo,dtype,"OLMoE-1B-7B-0125",key,olmo.shape,
-       f"FP16 raw={baseline_raw}; zstd={baseline_z}")
+       "FP16 full expert tensor",baseline_raw,len(zlib.compress(raw(olmo),9)),baseline_z)
     kimi,kmeta=load_kimi_tile()
     kbase=raw(kimi.astype(np.float32))
     kbase_z=len(ZC.compress(kbase))
@@ -263,7 +265,7 @@ def main():
     kimi_native_zstd=len(ZC.compress(kmeta["native_payload"]))
     all_results["kimi_native_tile"]=evaluate(kimi,"native MXFP4/E8M0 dequantized FP32 exact reference",
       "Kimi K3.1 Pro","layer1.expert0.w1",(128,128),
-      f"native MXFP4+E8M0 raw={kmeta['native_payload_bytes']} bytes; zlib={kimi_native_zlib} (historical target 7,993); zstd={kimi_native_zstd}; FP32-dequant zstd={kbase_z}")
+      f"native MXFP4+E8M0; historical zlib target 7,993",kmeta["native_payload_bytes"],kimi_native_zlib,kimi_native_zstd)
     out={"method":"bounded arithmetic stepping equations + exact residual overrides",
       "equation_count":M,"prime_steps":PRIME_STEPS.tolist(),"uniform_steps":UNIFORM_STEPS.tolist(),
       "relative_l2_error_budget":ERROR_BUDGET,"zero_equation_control":"raw source payload; raw and zstd baselines are recorded per tensor","results":all_results}
