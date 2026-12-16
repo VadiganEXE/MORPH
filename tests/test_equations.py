@@ -89,3 +89,30 @@ def test_fp16_equation_forward():
     assert report.residual_values == 0
     assert torch.equal(operator.dense_weight(), weight)
     assert torch.allclose(actual, expected, atol=1e-2, rtol=1e-2)
+
+
+def test_progressive_energy_checkpoints_are_monotonic_and_keep_residual():
+    torch.manual_seed(91)
+    i, j = torch.meshgrid(torch.arange(32), torch.arange(32), indexing="ij")
+    weight = torch.where((i + j) % 2 == 0, 2.0, -3.0).float()
+    weight += 0.01 * torch.randn_like(weight)
+    checkpoints = []
+
+    def capture(metrics, residual, equations):
+        checkpoints.append((metrics, residual, equations))
+
+    operator, report = fit_equation_cover(
+        weight,
+        degree=0,
+        moduli=(2,),
+        max_equations=4,
+        target_explained_energy=0.95,
+        progress_callback=capture,
+    )
+
+    energies = [item[0]["explained_energy_fraction"] for item in checkpoints]
+    assert energies
+    assert energies == sorted(energies)
+    assert checkpoints[-1][0]["explained_energy_fraction"] >= 0.95
+    assert report.residual_values > 0
+    assert torch.allclose(operator.dense_weight(), weight, atol=1e-5, rtol=1e-5)
