@@ -1,4 +1,4 @@
-name: OLMoE BF16 global equation residual benchmark
+name: OLMoE FP16 shared-equation residual benchmark
 
 on:
   push:
