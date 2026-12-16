@@ -626,7 +626,7 @@ def main() -> None:
             tr_packed = packed[tr*TILE:(tr+1)*TILE, tc*TILE//2:(tc+1)*TILE//2].contiguous()
             tr_scales = scales[tr*TILE:(tr+1)*TILE, tc*TILE//32:(tc+1)*TILE//32].contiguous()
             decoded_residual = decode_tile_residual(tagged_payload, (TILE, TILE), tr_packed, tr_scales)
-            if candidates and not torch.equal(decoded_residual, residual_hat):
+            if selected is not None and not torch.equal(decoded_residual, residual_hat):
                 raise AssertionError("tile residual payload failed exact round-trip")
             tile_residuals.append(tagged_payload)
             tile_residual_tensors.append(decoded_residual)
