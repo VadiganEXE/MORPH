@@ -84,3 +84,14 @@ def test_zero_equation_mode_is_valid_svd_only_control():
     assert report.candidate_count == 0
     assert torch.equal(report.decode(), report.reconstruction)
     assert report.relative_error <= 0.100001
+
+def test_rank_zero_decodes_without_svd_factors():
+    weight = torch.randn(12, 16, dtype=torch.float16)
+    report = fit_masked_svd_equation(
+        weight, rank=0, max_relative_error=0.05, max_equations=0, seed=19,
+    )
+    assert report.rank == 0
+    assert report.svd_bytes == 0
+    assert torch.equal(report.decode(), report.reconstruction)
+    assert report.relative_error <= 0.050001
+\n
