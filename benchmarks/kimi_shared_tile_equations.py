@@ -586,11 +586,6 @@ def main() -> None:
                 residual_options = []
                 e2m1_hat, e2m1_payload, _ = quantize_e2m1(residual)
                 residual_options.append((b"E" + e2m1_payload, e2m1_hat, "e2m1"))
-                correction_fractions = {
-                    1: (0.02, 0.04, 0.08),
-                    2: (0.01, 0.025, 0.05),
-                    3: (0.005, 0.01, 0.02),
-                }
                 generator = torch.Generator().manual_seed(SEED + tile_index * 13 + degree)
                 x = torch.randn((96, TILE), generator=generator)
                 for bits in (1, 2, 3):
@@ -604,15 +599,6 @@ def main() -> None:
                         sparse_hat, sparse_payload = sparse
                         residual_options.append((
                             b"S" + sparse_payload, sparse_hat, f"sparse_{bits}bit"
-                        ))
-                    for fraction in correction_fractions[bits]:
-                        corrected_hat, corrected_payload = quantize_signed_residual_with_corrections(
-                            residual, bits, fraction
-                        )
-                        tagged = b"Q" + bytes([bits]) + corrected_payload
-                        residual_options.append((
-                            tagged, corrected_hat,
-                            f"signed_{bits}bit_plus_{fraction:.3f}_sparse_corrections",
                         ))
                 for tagged_payload, residual_hat, quantizer_name in residual_options:
                     reconstructed = base + residual_hat
