@@ -161,7 +161,9 @@ def _seed_population(rng: random.Random) -> list[tuple[Expr, list[float]]]:
     # compose arbitrary nested expressions afterward.
     slopes = [(-3.0, -1.0), (-2.0, -1.0), (-1.0, 1.0),
               (1.0, 1.0), (1.0, 2.0), (2.0, 1.0),
-              (2.0, 2.0), (3.0, 1.0), (1.0, 3.0)]
+              (2.0, 2.0), (3.0, 1.0), (1.0, 3.0),
+              (4.0, 1.0), (8.0, 1.0), (16.0, 1.0), (32.0, 1.0),
+              (1.0, 4.0), (1.0, 8.0), (1.0, 16.0), (1.0, 32.0)]
     for op in ("sin", "cos"):
         for a, b in slopes:
             for phase in (-1.0, 0.0, 1.0):
@@ -184,7 +186,7 @@ def _seed_population(rng: random.Random) -> list[tuple[Expr, list[float]]]:
                 inner = ("mul", _new_constant(constants, rng), axes)
             inner = ("add", inner, _new_constant(constants, rng))
             population.append(((op, inner), constants))
-    for _ in range(24):
+    for _ in range(128):
         constants = []
         population.append((_random_expr(rng, constants, 3), constants))
     return population
@@ -402,6 +404,14 @@ def invent_equations(
                 scored.extend(generation_scored[:8])
             parents = generation_scored[: max(2, min(8, len(generation_scored)))]
             if not parents:
+                # A failed generation is not proof that the grammar is
+                # exhausted. Restart with fresh structures and keep searching.
+                if generation + 1 < generations:
+                    population = []
+                    for _ in range(population_size):
+                        constants = []
+                        population.append((_random_expr(rng, constants, 4), constants))
+                    continue
                 break
             next_population = []
             for parent in parents:
