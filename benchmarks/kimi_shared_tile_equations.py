@@ -1123,6 +1123,56 @@ def main() -> None:
                 if best is None or total_bytes < best["total_bytes"]:
                     best = candidate
 
+    residual_matrix = torch.stack(tile_raw_residuals).reshape(count, -1).float()
+    equation_basis, equation_metadata, equation_gains, equation_candidate_count = (
+        discover_shared_equations(residual_matrix, max_equations=32, top_candidates=128)
+    )
+    print(json.dumps({
+        "stage": "symbolic_equation_discovery",
+        "candidate_count": equation_candidate_count,
+        "equations_selected": len(equation_metadata),
+        "selected_equations": equation_metadata,
+        "validation_gains": equation_gains,
+    }), flush=True)
+    for equation_count in (1, 2, 4, 8, 16, 32):
+        if equation_count > len(equation_metadata):
+            continue
+        symbolic_candidate = evaluate_shared_equation_checkpoint(
+            equation_basis[:equation_count],
+            equation_metadata[:equation_count],
+            residual_matrix,
+            tile_local_bases,
+            tile_raw_residuals,
+            tile_residuals,
+            tile_residual_tensors,
+            tile_degrees,
+            positions,
+            weight,
+            validation_x,
+            local_coeff_z,
+        )
+        symbolic_candidate["equation_candidate_count"] = equation_candidate_count
+        symbolic_candidate["equation_validation_gains"] = equation_gains[:equation_count]
+        print(json.dumps({
+            "stage": "symbolic_equation_trial",
+            "equations": equation_count,
+            "weight_error": symbolic_candidate["weight_error"],
+            "activation_error": symbolic_candidate["activation_error"],
+            "total_bytes": symbolic_candidate["total_bytes"],
+            "residual_bytes_zlib": symbolic_candidate["residual_bytes_zlib"],
+            "shared_equation_bytes_zlib": symbolic_candidate["shared_equation_bytes_zlib"],
+            "valid": (
+                symbolic_candidate["weight_error"] <= ERROR_LIMIT
+                and symbolic_candidate["activation_error"] <= ERROR_LIMIT
+            ),
+        }), flush=True)
+        if (
+            symbolic_candidate["weight_error"] <= ERROR_LIMIT
+            and symbolic_candidate["activation_error"] <= ERROR_LIMIT
+            and (best is None or symbolic_candidate["total_bytes"] < best["total_bytes"])
+        ):
+            best = symbolic_candidate
+
     if best is None:
         raise RuntimeError("No shared-equation representation met both 5% error limits")
     native = bytes(packed.untyped_storage()) + bytes(scales.untyped_storage())
@@ -1154,6 +1204,9 @@ def main() -> None:
         "shared_residual_tiles": best["shared_residual_tiles"],
         "shared_residual_factor_zlib_bytes": best["shared_residual_factor_bytes_zlib"],
         "selected_representation": best.get("representation", "shared matrix-wide equations"),
+        "equation_candidate_count": best.get("equation_candidate_count", 0),
+        "selected_equation_metadata": best.get("equation_metadata", []),
+        "selected_equation_validation_gains": best.get("equation_validation_gains", []),
         "shared_equations": best["shared_meta"]["shared_equations"],
         "shared_equation_parameters": best["shared_meta"]["shared_equation_parameters"],
         "tile_coefficient_deltas": best["shared_meta"]["tile_coefficient_deltas"],
