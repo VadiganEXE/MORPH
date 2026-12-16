@@ -612,21 +612,27 @@ def main() -> None:
                 actual_rank = int(active_columns.sum())
                 stored_coeffs = effective_coeffs[:, active_columns].contiguous()
                 stored_basis = factor_basis[active_columns].contiguous()
-                factor_payload = (
-                    b"MORPHSVD1" + struct.pack("<III", count, TILE*TILE, actual_rank)
-                    + stored_coeffs.view(torch.uint8).numpy().tobytes()
-                    + stored_basis.view(torch.uint8).numpy().tobytes()
-                )
-                decoded_factor_coeffs, decoded_factor_basis = decode_shared_residual_factors(factor_payload)
-                if not torch.equal(decoded_factor_coeffs, stored_coeffs.float()):
-                    raise AssertionError("shared residual coefficient payload failed round-trip")
-                if not torch.equal(decoded_factor_basis, stored_basis.float()):
-                    raise AssertionError("shared residual basis payload failed round-trip")
-                decoded_shared = decoded_factor_coeffs @ decoded_factor_basis
-                for index, active in enumerate(shared_row_mask):
-                    expected_shared = shared_matrix[index] if active else torch.zeros_like(shared_matrix[index])
-                    if not torch.allclose(decoded_shared[index], expected_shared, atol=1e-5, rtol=1e-5):
-                        raise AssertionError("shared residual equation payload changed a tile contribution")
+                if actual_rank == 0:
+                    # All proposed shared factors were rejected by the per-tile
+                    # error gate. Omit the empty factor stream; torch.frombuffer
+                    # cannot decode a zero-length tensor with count=-1.
+                    factor_payload = b""
+                else:
+                    factor_payload = (
+                        b"MORPHSVD1" + struct.pack("<III", count, TILE*TILE, actual_rank)
+                        + stored_coeffs.view(torch.uint8).numpy().tobytes()
+                        + stored_basis.view(torch.uint8).numpy().tobytes()
+                    )
+                    decoded_factor_coeffs, decoded_factor_basis = decode_shared_residual_factors(factor_payload)
+                    if not torch.equal(decoded_factor_coeffs, stored_coeffs.float()):
+                        raise AssertionError("shared residual coefficient payload failed round-trip")
+                    if not torch.equal(decoded_factor_basis, stored_basis.float()):
+                        raise AssertionError("shared residual basis payload failed round-trip")
+                    decoded_shared = decoded_factor_coeffs @ decoded_factor_basis
+                    for index, active in enumerate(shared_row_mask):
+                        expected_shared = shared_matrix[index] if active else torch.zeros_like(shared_matrix[index])
+                        if not torch.allclose(decoded_shared[index], expected_shared, atol=1e-5, rtol=1e-5):
+                            raise AssertionError("shared residual equation payload changed a tile contribution")
             factor_z = zlib.compress(factor_payload, level=9) if factor_payload else b""
             total_payload = (
                 b"MORPHMAT2"
