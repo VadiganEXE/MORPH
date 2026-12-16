@@ -1,0 +1,33 @@
+name: Kimi masked override benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [morph/equation-vector-validation]
+    paths:
+      - "src/morph/masked.py"
+      - "src/morph/inventor.py"
+      - "benchmarks/kimi_masked.py"
+      - ".github/workflows/kimi-masked.yml"
+
+jobs:
+  kimi-masked:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - run: python -m pip install -e . safetensors huggingface_hub hf_xet
+      - name: Benchmark masked SVD + equation + absolute overrides on Kimi
+        env:
+          HF_HUB_ENABLE_HF_TRANSFER: "0"
+        run: PYTHONPATH=src python benchmarks/kimi_masked.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kimi-masked-results
+          path: kimi_masked_results.json
+          if-no-files-found: error
