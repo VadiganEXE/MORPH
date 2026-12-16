@@ -162,7 +162,8 @@ def decode_masked(payload: bytes) -> Tensor:
     expected = (rows * rank + rank + rank * cols) * 2
     if len(svd_blob) != expected:
         raise ValueError("invalid SVD section size")
-    factors = torch.frombuffer(bytearray(svd_blob), dtype=torch.float16).clone()
+    factors = (torch.frombuffer(bytearray(svd_blob), dtype=torch.float16).clone()
+               if svd_blob else torch.empty(0, dtype=torch.float16))
     p = 0
     u = factors[p:p + rows * rank].reshape(rows, rank); p += rows * rank
     s = factors[p:p + rank]; p += rank
@@ -201,18 +202,26 @@ def fit_masked_svd_equation(
     if max_equations < 0:
         raise ValueError("max_equations must be non-negative")
     rows, cols = weight.shape
-    if not 1 <= rank <= min(rows, cols):
+    if not 0 <= rank <= min(rows, cols):
         raise ValueError("rank outside matrix dimensions")
     started = time.perf_counter()
     source = weight.detach().cpu().contiguous()
     original = source.double()
-    u0, s0, vh0 = torch.linalg.svd(original, full_matrices=False)
-    u = u0[:, :rank].half().contiguous()
-    s = s0[:rank].half().contiguous()
-    vh = vh0[:rank].half().contiguous()
-    # Build from the quantized-on-disk FP16 factors. Any precision loss is
-    # corrected by the same explicit override/error-budget mechanism.
-    low_rank = (u.double() * s.double()) @ vh.double()
+    if rank:
+        u0, s0, vh0 = torch.linalg.svd(original, full_matrices=False)
+        u = u0[:, :rank].half().contiguous()
+        s = s0[:rank].half().contiguous()
+        vh = vh0[:rank].half().contiguous()
+        # Build from the quantized-on-disk FP16 factors. Any precision loss is
+        # corrected by the same explicit override/error-budget mechanism.
+        low_rank = (u.double() * s.double()) @ vh.double()
+    else:
+        # Rank zero is the essential control: search equations on the original
+        # matrix without SVD preprocessing.
+        u = torch.empty((rows, 0), dtype=torch.float16)
+        s = torch.empty((0,), dtype=torch.float16)
+        vh = torch.empty((0, cols), dtype=torch.float16)
+        low_rank = torch.zeros_like(original)
     post_svd = original - low_rank
     if max_equations:
         found = invent_equations(
