@@ -40,6 +40,12 @@ def test_masked_representation_overrides_wrong_predictions_with_absolute_values(
         assert report.override_mask[r, c]
         assert decoded[r, c] == weight[r, c]
     assert report.mask_bytes == (weight.numel() + 7) // 8
+    import zlib
+    assert report.compressed_payload_bytes == len(zlib.compress(report.payload, 9))
+    assert report.equation_bytes == 4 + sum(
+        4 + len(__import__("morph.inventor", fromlist=["encode_equation"]).encode_equation(eq))
+        for eq in report.equations
+    )
     assert report.payload_bytes == (
         report.equation_bytes + report.svd_bytes + report.mask_bytes
         + report.override_value_bytes + 3 * 4 + 28
