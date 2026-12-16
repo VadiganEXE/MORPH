@@ -91,3 +91,23 @@ Haar did not improve compression.
 
 - Haar benchmark workflow: https://github.com/VadiganEXE/MORPH/actions/runs/49681565915
 - Source: `benchmarks/kimi_progressive_haar.py`
+
+## DCT with 4-bit E2M1 equation coefficients
+
+The cosine equations were also quantized to packed E2M1 nibbles with one FP16
+scale per group of 32. This reduced encoded size, but it failed the 5% error
+limit at every checkpoint on all ten tiles:
+
+| Equation coverage | Mean weight error | Mean output error | Mean encoded size | Size vs native MXFP4 |
+|---:|---:|---:|---:|---:|
+| 5% | 75.07% | 75.35% | 30.6 KiB | 1.110× smaller |
+| 10% | 66.82% | 67.04% | 32.4 KiB | 1.048× smaller |
+| 20% | 53.16% | 53.20% | 36.0 KiB | 0.944× |
+| 50% | 24.54% | 24.59% | 46.8 KiB | 0.726× |
+| 70% | 13.25% | 13.30% | 54.0 KiB | 0.629× |
+| 85% | 8.71% | 8.73% | 59.4 KiB | 0.572× |
+| 95% | 7.91% | 7.94% | 63.0 KiB | 0.539× |
+
+This is a useful size/error curve, but no checkpoint simultaneously meets the
+5% error requirement and beats native MXFP4. The next test uses signed linear
+int4 coefficient quantization instead of E2M1.
