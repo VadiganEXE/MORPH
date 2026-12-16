@@ -121,7 +121,8 @@ def quantize_residual(
         best_indices = candidate_errors.argmin(dim=1)
         row_indices = torch.arange(groups.shape[0])
         exponent = exponent_candidates[row_indices, best_indices]
-        effective_scales = scale_candidates[row_indices, best_indices]
+        exponent = torch.where(required_scales > 0, exponent, torch.zeros_like(exponent))
+        effective_scales = torch.pow(2.0, exponent)
         exponent_codes = (exponent.to(torch.int16) + 127).to(torch.uint8)
         stored_scales = exponent_codes
         scale_bytes = stored_scales.numel()
@@ -181,7 +182,8 @@ def quantize_e2m1_residual(residual: torch.Tensor) -> tuple[torch.Tensor, int, d
     best_indices = candidate_errors.argmin(dim=1)
     row_indices = torch.arange(groups.shape[0])
     exponent = exponent_candidates[row_indices, best_indices]
-    scales = scale_candidates[row_indices, best_indices]
+    exponent = torch.where(required_scales > 0, exponent, torch.zeros_like(exponent))
+    scales = torch.pow(2.0, exponent)
     codes = codes_candidates[row_indices, best_indices]
     reconstructed = (codebook[codes] * scales[:, None]).reshape_as(residual)
     raw_codes = pack_signed_codes(codes, 4, 0)
