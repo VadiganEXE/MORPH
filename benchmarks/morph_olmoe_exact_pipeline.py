@@ -150,6 +150,12 @@ def main():
     candidates=sorted(evaluated+sums,key=lambda x:x["zstd_bytes"])
     best=candidates[0]
 
+    # Fixed calibration batch is prepared before tile validation so both the
+    # tiled and whole-tensor paths compare against the same dense reference.
+    rng=np.random.default_rng(SEED)
+    x=rng.standard_normal((32,cols),dtype=np.float32)
+    reference_output=x @ wf.T
+
     # Tile-local equation selection: one shared formula (or additive sum)
     # per 128x128 tile; still no per-weight equation IDs or coordinate maps.
     tile_size = TILE
