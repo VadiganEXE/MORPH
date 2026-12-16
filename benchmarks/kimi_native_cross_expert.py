@@ -13,6 +13,7 @@ import json
 import math
 import os
 import struct
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -50,21 +51,26 @@ def unpack_nibbles(packed: np.ndarray) -> np.ndarray:
     return np.stack((p & 0x0F, p >> 4), axis=-1).reshape(*p.shape[:-1], -1)
 
 
-def read_native_expert(expert: int) -> tuple[np.ndarray, np.ndarray, str]:
+def read_native_expert(expert: int) -> tuple[np.ndarray, np.ndarray]:
     bundle = f"bundles/expert-{expert:02d}.safetensors"
-    path = hf_hub_download(repo_id=REPO, filename=bundle, repo_type="model")
     key = (
         f"language_model.model.layers.{LAYER}.block_sparse_moe."
         f"experts.0.{PROJECTION}"
     )
-    with safe_open(path, framework="np", device="cpu") as f:
-        packed = np.asarray(f.get_tensor(key + ".weight_packed")[:TILE, : TILE // 2]).copy()
-        scales = np.asarray(f.get_tensor(key + ".weight_scale")[:TILE, : TILE // 32]).copy()
+    # Isolate each large bundle in a temporary cache so the runner only needs
+    # enough disk for one 1.6 GB bundle at a time.
+    with tempfile.TemporaryDirectory(prefix=f"morph-kimi-{expert:02d}-") as cache:
+        path = hf_hub_download(
+            repo_id=REPO, filename=bundle, repo_type="model", cache_dir=cache
+        )
+        with safe_open(path, framework="pt", device="cpu") as f:
+            packed = f.get_tensor(key + ".weight_packed")[:TILE, : TILE // 2].cpu().numpy().copy()
+            scales = f.get_tensor(key + ".weight_scale")[:TILE, : TILE // 32].cpu().numpy().copy()
     if packed.shape != (TILE, TILE // 2) or scales.shape != (TILE, TILE // 32):
         raise ValueError(f"unexpected native shapes for expert {expert}: {packed.shape}, {scales.shape}")
     if packed.dtype != np.uint8 or scales.dtype != np.uint8:
         raise TypeError("native MXFP4 indices and E8M0 scales must remain uint8")
-    return packed, scales, path
+    return packed, scales
 
 
 def native_payload(packed: np.ndarray, scales: np.ndarray) -> bytes:
@@ -245,21 +251,15 @@ def entropy(values: np.ndarray) -> float:
 
 def main() -> None:
     torch.set_num_threads(1)
-    packed_list, scale_list, paths = [], [], []
+    packed_list, scale_list = [], []
     native = []
     for expert in EXPERTS:
-        packed, scales, path = read_native_expert(expert)
+        packed, scales = read_native_expert(expert)
         packed_list.append(packed)
         scale_list.append(scales)
-        paths.append(path)
         native.append(native_payload(packed, scales))
         print(json.dumps({"loaded_expert": expert, "packed_bytes": packed.nbytes,
                           "scale_bytes": scales.nbytes}), flush=True)
-        # Release the 1.6 GB bundle before fetching the next expert bundle.
-        try:
-            os.remove(path)
-        except OSError:
-            pass
     packed_all = np.stack(packed_list)
     scales_all = np.stack(scale_list)
     native_zlib = [len(zlib.compress(blob, 9)) for blob in native]
