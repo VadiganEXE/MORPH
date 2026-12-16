@@ -1,5 +1,7 @@
 """Native MXFP4 cross-expert compression experiments on Kimi K3.1.
 
+The workflow runs one 16-bundle sweep at a time to avoid duplicate 25 GB downloads.
+
 Experiments:
   1. One shared vector-quantization codebook across routed experts in a layer.
   2. First-expert base plus modulo-16 nibble deltas and modulo-256 E8M0 deltas.
