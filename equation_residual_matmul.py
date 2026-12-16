@@ -1,0 +1,153 @@
+"""MORPH zero-grid equation compression.
+
+One deterministic equation (or additive sum) per tile. W_res has the original
+FP16 shape: +0 means equation hit; misses retain original FP16 values. Negative
+zero marks a genuine zero-valued miss, avoiding a coordinate map.
+Requires PyTorch and either python-zstandard or the zstd CLI.
+"""
+from __future__ import annotations
+import json, math, struct, subprocess
+from pathlib import Path
+from typing import Any, Iterable
+import torch
+from torch import Tensor
+
+def equation_grid(shape: tuple[int, int], spec: dict[str, Any], device="cpu") -> Tensor:
+    rows_n, cols_n = shape
+    r = torch.arange(rows_n, device=device, dtype=torch.float32)[:, None]
+    c = torch.arange(cols_n, device=device, dtype=torch.float32)[None, :]
+    idx = r * cols_n + c
+    out = torch.zeros((rows_n, cols_n), device=device, dtype=torch.float32)
+    terms = spec.get("terms")
+    if not isinstance(terms, list) or not terms:
+        raise ValueError("equation spec requires a non-empty terms list")
+    for t in terms:
+        kind = t["kind"]
+        if kind == "zero":
+            continue
+        if kind == "bounded_linear_mod":
+            period = float(t["period"])
+            if period <= 0: raise ValueError("period must be positive")
+            out += torch.remainder(float(t["a"]) * idx + float(t.get("phase", 0)), period) - period / 2 + float(t.get("offset", 0))
+        elif kind == "sine":
+            out += float(t["amplitude"]) * torch.sin(float(t["frequency"]) * idx + float(t.get("phase", 0))) + float(t.get("offset", 0))
+        elif kind == "affine":
+            out += float(t.get("bias", 0)) + float(t.get("row", 0)) * r + float(t.get("col", 0)) * c
+        else:
+            raise ValueError(f"unsupported equation term: {kind}")
+    return out
+
+def score_equation(weight: Tensor, spec: dict[str, Any], tol: float) -> dict[str, float]:
+    w = weight.detach().to(torch.float32)
+    eq = equation_grid(tuple(w.shape), spec, w.device)
+    hit = (w - eq).abs() <= tol
+    denom = torch.linalg.vector_norm(w).clamp_min(torch.finfo(torch.float32).tiny)
+    err = torch.where(hit, eq - w, torch.zeros_like(w))
+    return {"hit_fraction": float(hit.float().mean()),
+            "relative_l2": float(torch.linalg.vector_norm(err) / denom),
+            "max_abs_error": float(err.abs().max())}
+
+def choose_equation(weight: Tensor, candidates: Iterable[dict[str, Any]], tol: float,
+                    max_relative_l2: float = 0.01) -> tuple[dict[str, Any], dict[str, float]]:
+    best = None
+    best_metrics = None
+    for spec in candidates:
+        metrics = score_equation(weight, spec, tol)
+        if metrics["relative_l2"] <= max_relative_l2 and (
+            best_metrics is None or metrics["hit_fraction"] > best_metrics["hit_fraction"]
+        ):
+            best, best_metrics = spec, metrics
+    if best is None:
+        raise ValueError("no candidate meets the relative-L2 error limit")
+    return best, best_metrics
+
+def encode_residual(weight: Tensor, spec: dict[str, Any], tol: float):
+    if weight.ndim != 2 or not weight.is_floating_point():
+        raise TypeError("weight must be a 2-D floating-point tensor")
+    if tol < 0: raise ValueError("tol must be nonnegative")
+    original = weight.detach().to(torch.float16)
+    eq = equation_grid(tuple(original.shape), spec, original.device)
+    hit = (original.float() - eq).abs() <= tol
+    residual = original.clone()
+    residual[hit] = 0.0
+    zero_miss = (~hit) & (original == 0)
+    residual[zero_miss] = -0.0
+    reconstructed = torch.where(hit, eq, original.float())
+    norm = torch.linalg.vector_norm(original.float()).clamp_min(torch.finfo(torch.float32).tiny)
+    metadata = {"version": 1, "shape": list(original.shape), "dtype": "F16",
+                "tol": float(tol), "equation": spec,
+                "hit_fraction": float(hit.float().mean()),
+                "relative_l2": float(torch.linalg.vector_norm(reconstructed-original.float())/norm),
+                "zero_miss_count": int(zero_miss.sum())}
+    return residual.contiguous(), metadata
+
+def _shuffle(residual: Tensor) -> bytes:
+    raw = residual.detach().cpu().contiguous().numpy().astype("<f2", copy=False).view("uint8").reshape(-1, 2)
+    return raw[:, 0].tobytes() + raw[:, 1].tobytes()
+
+def _unshuffle(data: bytes, count: int) -> bytes:
+    if len(data) != count * 2: raise ValueError("bad shuffled FP16 payload length")
+    out = bytearray(count * 2)
+    out[0::2], out[1::2] = data[:count], data[count:]
+    return bytes(out)
+
+def _safetensors_bytes(residual: Tensor, metadata: dict[str, Any]) -> bytes:
+    payload = _shuffle(residual)
+    header = {"__metadata__": {"morph_spec": json.dumps(metadata, separators=(",", ":"), sort_keys=True)},
+              "W_res": {"dtype": "F16", "shape": list(residual.shape), "data_offsets": [0, len(payload)]}}
+    h = json.dumps(header, separators=(",", ":")).encode()
+    h += b" " * ((8 - len(h) % 8) % 8)
+    return struct.pack("<Q", len(h)) + h + payload
+
+def _compress(data: bytes, level: int) -> bytes:
+    try:
+        import zstandard as zstd
+        return zstd.ZstdCompressor(level=level).compress(data)
+    except ImportError:
+        return subprocess.run(["zstd", f"-{level}", "-q", "-c"], input=data,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+
+def _decompress(data: bytes) -> bytes:
+    try:
+        import zstandard as zstd
+        return zstd.ZstdDecompressor().decompress(data)
+    except ImportError:
+        return subprocess.run(["zstd", "-d", "-q", "-c"], input=data,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout
+
+def save_morph(path: str | Path, residual: Tensor, metadata: dict[str, Any], level: int = 15) -> int:
+    compressed = _compress(_safetensors_bytes(residual, metadata), level)
+    Path(path).write_bytes(compressed)
+    return len(compressed)
+
+def load_morph(path: str | Path, device="cpu") -> tuple[Tensor, dict[str, Any]]:
+    raw = _decompress(Path(path).read_bytes())
+    if len(raw) < 8: raise ValueError("truncated safetensors stream")
+    n = struct.unpack("<Q", raw[:8])[0]
+    end = 8 + n
+    header = json.loads(raw[8:end].decode())
+    entry = header["W_res"]
+    metadata = json.loads(header["__metadata__"]["morph_spec"])
+    shape = tuple(entry["shape"])
+    start, stop = entry["data_offsets"]
+    buf = _unshuffle(raw[end+start:end+stop], math.prod(shape))
+    residual = torch.frombuffer(bytearray(buf), dtype=torch.float16).clone().reshape(shape).to(device)
+    return residual, metadata
+
+def vector_matmul(x: Tensor, residual: Tensor, metadata: dict[str, Any]) -> Tensor:
+    if x.shape[-1] != residual.shape[1]: raise ValueError("input width mismatch")
+    eq = equation_grid(tuple(residual.shape), metadata["equation"], x.device)
+    r = residual.to(x.device)
+    # Nonzero residuals are misses. signbit additionally catches negative zero.
+    miss = (r != 0) | torch.signbit(r)
+    correction = torch.where(miss, r.float() - eq, torch.zeros_like(eq))
+    return x.float() @ eq.T + x.float() @ correction.T
+
+def default_candidates() -> list[dict[str, Any]]:
+    candidates = [{"terms": [{"kind": "zero"}]}]
+    for a, p, phase in [(0.002,.06,0),(.003,.06,.001),(.005,.16,0),(.007,.16,.002),
+                        (.011,.30,0),(.013,.30,.003),(.019,.70,0),(.023,.70,.005),
+                        (.053,2.,0),(.127,5.,0)]:
+        candidates.append({"terms": [{"kind":"bounded_linear_mod","a":a,"phase":phase,"period":p}]})
+    candidates.append({"terms":[{"kind":"sine","amplitude":.12,"frequency":.017}]})
+    return candidates
