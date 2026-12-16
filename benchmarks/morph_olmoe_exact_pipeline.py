@@ -138,7 +138,7 @@ def main():
                 models = discover_models(w[r0:r1, c0:c1])
                 tile_models.append((tr, tc, r0, r1, c0, c1, models))
         print(json.dumps({"stage":"equations_discovered","tile_size":tile_size,
-                          "tiles":len(tile_models),"basis_terms":26,"model_sizes":list(MODEL_K)}), flush=True)
+                          "tiles":len(tile_models),"basis_terms":30,"model_sizes":list(MODEL_K)}), flush=True)
 
         for k in MODEL_K:
             equation = np.zeros(w.shape, dtype=np.float32)
@@ -162,7 +162,7 @@ def main():
             metadata = {
                 "version":2,"shape":[rows,cols],"dtype":"F16","tile_size":tile_size,
                 "tile_grid":[tile_rows,tile_cols],"equation_basis":"poly2d_fourier_v1",
-                "basis_terms":26,"model_terms_per_tile":k,"tolerance":tol,
+                "basis_terms":30,"model_terms_per_tile":k,"tolerance":tol,
                 "mode":"original_weight_misses","tile_equations":tile_specs,
                 "error_limit_relative_l2":ERROR_LIMIT
             }
@@ -179,8 +179,6 @@ def main():
             miss = decoded_residual.view(np.uint16) != 0
             decoded_equation = np.zeros(w.shape,dtype=np.float32)
             # Evaluate the equation from serialized metadata, independently.
-            for entry in header["__metadata__"]["morph_spec"],:
-                pass
             spec = json.loads(header["__metadata__"]["morph_spec"])
             for entry in spec["tile_equations"]:
                 r0,r1=entry["rows"]; c0,c1=entry["cols"]
