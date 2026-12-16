@@ -687,6 +687,7 @@ def fit_equation_cover(
                     "equation_parameters": sum(e.coefficients.numel() for e in equations),
                     "candidate_count": candidate_count,
                     "residual_nonzero_fraction": float(torch.count_nonzero(residual)) / max(original.numel(), 1),
+                    "represented_position_fraction": 1.0 - float(torch.count_nonzero(residual)) / max(original.numel(), 1),
                     "residual_l2_fraction": math.sqrt(max(residual_energy, 0.0)) / original_l2,
                     "explained_energy_fraction": current_explained_energy(),
                 },
