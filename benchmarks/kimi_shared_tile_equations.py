@@ -802,6 +802,262 @@ def evaluate_shared_equation_checkpoint(
     }
 
 
+
+def build_global_equation_specs() -> list[dict]:
+    specs = []
+    for degree in range(1, 7):
+        for px in range(degree + 1):
+            specs.append({"family": "global_polynomial", "px": px, "py": degree - px})
+    for px in range(7):
+        for py in range(7):
+            if px or py:
+                specs.append({"family": "global_chebyshev", "px": px, "py": py})
+    for fx in range(1, 9):
+        for fy in range(1, 9):
+            for sx in ("sin", "cos"):
+                for sy in ("sin", "cos"):
+                    specs.append({
+                        "family": "global_fourier",
+                        "fx": fx, "fy": fy, "sx": sx, "sy": sy,
+                    })
+    for period in range(2, 11):
+        for phase in range(period):
+            specs.append({"family": "global_mod_row", "period": period, "phase": phase})
+            specs.append({"family": "global_mod_col", "period": period, "phase": phase})
+    centers = (-0.75, -0.25, 0.25, 0.75)
+    for cx in centers:
+        for cy in centers:
+            for sigma in (0.2, 0.4, 0.8, 1.6):
+                specs.append({
+                    "family": "global_rbf",
+                    "cx": cx, "cy": cy, "sigma": sigma,
+                })
+    if len(specs) < 500:
+        raise AssertionError(f"global equation dictionary only has {len(specs)} candidates")
+    return specs[:500]
+
+
+def global_equation_tiles(
+    spec: dict, rows: int, cols: int, tile_rows: int, tile_cols: int
+) -> torch.Tensor:
+    x = torch.linspace(-1.0, 1.0, rows)
+    y = torch.linspace(-1.0, 1.0, cols)
+    if spec["family"] in ("global_mod_row", "global_mod_col"):
+        if spec["family"] == "global_mod_row":
+            row_values = (torch.arange(rows).remainder(spec["period"]) == spec["phase"]).float()
+            values = row_values[:, None].expand(rows, cols)
+        else:
+            col_values = (torch.arange(cols).remainder(spec["period"]) == spec["phase"]).float()
+            values = col_values[None, :].expand(rows, cols)
+    else:
+        xx, yy = torch.meshgrid(x, y, indexing="ij")
+        family = spec["family"]
+        if family == "global_polynomial":
+            values = xx.pow(spec["px"]) * yy.pow(spec["py"])
+        elif family == "global_chebyshev":
+            def cheb(n: int, z: torch.Tensor) -> torch.Tensor:
+                if n == 0:
+                    return torch.ones_like(z)
+                if n == 1:
+                    return z
+                t0 = torch.ones_like(z)
+                t1 = z
+                for _ in range(2, n + 1):
+                    t0, t1 = t1, 2 * z * t1 - t0
+                return t1
+            values = cheb(spec["px"], xx) * cheb(spec["py"], yy)
+        elif family == "global_fourier":
+            sx = torch.sin if spec["sx"] == "sin" else torch.cos
+            sy = torch.sin if spec["sy"] == "sin" else torch.cos
+            values = sx(math.pi * spec["fx"] * (xx + 1.0)) * sy(
+                math.pi * spec["fy"] * (yy + 1.0)
+            )
+        elif family == "global_rbf":
+            radial = (
+                (xx - spec["cx"]).square() + (yy - spec["cy"]).square()
+            ) / (2 * spec["sigma"] * spec["sigma"])
+            values = torch.exp(-radial)
+        else:
+            raise ValueError(f"unknown global equation family {family}")
+    tiled = (
+        values.reshape(tile_rows, TILE, tile_cols, TILE)
+        .permute(0, 2, 1, 3)
+        .reshape(tile_rows * tile_cols, TILE * TILE)
+        .float()
+    )
+    return tiled - tiled.mean(dim=1, keepdim=True)
+
+
+def discover_global_coordinate_equations(
+    residual_matrix: torch.Tensor,
+    rows: int,
+    cols: int,
+    tile_rows: int,
+    tile_cols: int,
+    max_equations: int = 32,
+    top_candidates: int = 128,
+) -> tuple[list[dict], torch.Tensor, list[float], int]:
+    specs = build_global_equation_specs()
+    count = residual_matrix.shape[0]
+    global_indices = torch.arange(rows * cols).reshape(rows, cols)
+    validation_full = global_indices.remainder(5) == 0
+    validation_mask = (
+        validation_full.reshape(tile_rows, TILE, tile_cols, TILE)
+        .permute(0, 2, 1, 3)
+        .reshape(count, TILE * TILE)
+    )
+    train_mask = ~validation_mask
+    initial_scores = []
+    for spec in specs:
+        equation = global_equation_tiles(spec, rows, cols, tile_rows, tile_cols)
+        train_norm = (equation.square() * train_mask).sum(dim=1).clamp_min(1e-12)
+        train_dot = (residual_matrix * equation * train_mask).sum(dim=1)
+        coefficient = (train_dot / train_norm).to(torch.float16).float()
+        validation_dot = (residual_matrix * equation * validation_mask).sum(dim=1)
+        validation_norm = (equation.square() * validation_mask).sum(dim=1)
+        gain = (
+            2 * coefficient * validation_dot
+            - coefficient.square() * validation_norm
+        ).sum()
+        initial_scores.append(float(gain))
+
+    top_indices = sorted(
+        range(len(specs)), key=lambda i: initial_scores[i], reverse=True
+    )[:top_candidates]
+    current = residual_matrix.clone()
+    selected_specs: list[dict] = []
+    selected_coefficients: list[torch.Tensor] = []
+    selected_gains: list[float] = []
+    for candidate_index in top_indices:
+        spec = specs[candidate_index]
+        equation = global_equation_tiles(spec, rows, cols, tile_rows, tile_cols)
+        train_norm = (equation.square() * train_mask).sum(dim=1).clamp_min(1e-12)
+        train_dot = (current * equation * train_mask).sum(dim=1)
+        coefficient = (train_dot / train_norm).to(torch.float16).float()
+        validation_dot = (current * equation * validation_mask).sum(dim=1)
+        validation_norm = (equation.square() * validation_mask).sum(dim=1)
+        gain = (
+            2 * coefficient * validation_dot
+            - coefficient.square() * validation_norm
+        ).sum()
+        if not torch.isfinite(gain) or float(gain) <= 0:
+            continue
+        current -= coefficient[:, None] * equation
+        selected_specs.append(spec)
+        selected_coefficients.append(coefficient)
+        selected_gains.append(float(gain))
+        if len(selected_specs) >= max_equations:
+            break
+
+    if not selected_specs:
+        return [], torch.empty((count, 0), dtype=torch.float16), [], len(specs)
+    return (
+        selected_specs,
+        torch.stack(selected_coefficients, dim=1).to(torch.float16),
+        selected_gains,
+        len(specs),
+    )
+
+
+def evaluate_global_equation_checkpoint(
+    equation_specs: list[dict],
+    equation_coefficients: torch.Tensor,
+    tile_local_bases: list[torch.Tensor],
+    tile_raw_residuals: list[torch.Tensor],
+    tile_residuals: list[bytes],
+    tile_residual_tensors: list[torch.Tensor],
+    tile_degrees: list[int],
+    positions: torch.Tensor,
+    weight: torch.Tensor,
+    validation_x: torch.Tensor,
+    local_coeff_z: bytes,
+) -> dict:
+    rows, cols = weight.shape
+    tile_rows, tile_cols = rows // TILE, cols // TILE
+    count = len(tile_local_bases)
+    equation_count = len(equation_specs)
+    shared_matrix = torch.zeros((count, TILE*TILE), dtype=torch.float32)
+    for k, spec in enumerate(equation_specs):
+        equation = global_equation_tiles(spec, rows, cols, tile_rows, tile_cols)
+        shared_matrix += equation_coefficients[:, k].float()[:, None] * equation
+
+    effective_coefficients = equation_coefficients.clone()
+    matrix_hat = torch.empty_like(weight)
+    residual_payloads = []
+    native_fallbacks = 0
+    shared_tiles = 0
+    for index, (tr, tc) in enumerate(positions.tolist()):
+        base = tile_local_bases[index]
+        original_residual = tile_raw_residuals[index]
+        original_tile = weight[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE]
+        shared = shared_matrix[index].reshape(TILE, TILE)
+        residual_target = original_residual - shared
+        residual_hat, residual_payload, _ = quantize_e2m1(residual_target)
+        decoded = decode_e2m1(residual_payload, (TILE, TILE))
+        candidate_tile = base + shared + decoded
+        weight_error = relative_error(candidate_tile, original_tile)
+        if weight_error <= TILE_LIMIT:
+            generator = torch.Generator().manual_seed(SEED + 600000 + index)
+            x = torch.randn((96, TILE), generator=generator)
+            activation_error = relative_error(
+                F.linear(x, candidate_tile), F.linear(x, original_tile)
+            )
+        else:
+            activation_error = 1.0
+        if weight_error <= TILE_LIMIT and activation_error <= TILE_LIMIT:
+            tile_hat = candidate_tile
+            residual_payloads.append(b"E" + residual_payload)
+            shared_tiles += 1
+        else:
+            effective_coefficients[index].zero_()
+            tile_hat = base + tile_residual_tensors[index]
+            residual_payloads.append(tile_residuals[index])
+            native_fallbacks += int(tile_residuals[index][:1] == b"N")
+        matrix_hat[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE] = tile_hat
+
+    weight_error = relative_error(matrix_hat, weight)
+    activation_error = relative_error(
+        F.linear(validation_x, matrix_hat), F.linear(validation_x, weight)
+    )
+    residual_z = zlib.compress(b"".join(residual_payloads), level=9)
+    metadata_payload = json.dumps({
+        "dictionary_version": 2,
+        "coordinate_system": "global_matrix_normalized_-1_to_1",
+        "tile_shape": [TILE, TILE],
+        "equations": equation_specs,
+    }, separators=(",", ":")).encode()
+    metadata_z = zlib.compress(metadata_payload, level=9)
+    coeff_payload = (
+        b"MORPHEQ2" + struct.pack("<II", count, equation_count)
+        + effective_coefficients.contiguous().view(torch.uint8).numpy().tobytes()
+    )
+    coeff_z = zlib.compress(coeff_payload, level=9)
+    total_payload = (
+        b"MORPHSHR3"
+        + struct.pack("<IIII", len(local_coeff_z), len(metadata_z), len(coeff_z), len(residual_z))
+        + local_coeff_z + metadata_z + coeff_z + residual_z
+    )
+    return {
+        "global_degree": None,
+        "shared_residual_rank": 0,
+        "weight_error": weight_error,
+        "activation_error": activation_error,
+        "shared_equation_bytes_zlib": len(metadata_z) + len(coeff_z),
+        "shared_residual_factor_bytes_zlib": 0,
+        "residual_bytes_zlib": len(residual_z),
+        "total_bytes": len(total_payload),
+        "shared_meta": {
+            "shared_equations": equation_count,
+            "shared_equation_parameters": int(effective_coefficients.numel()),
+            "tile_coefficient_deltas": sum((d + 1) * (d + 2) // 2 for d in tile_degrees),
+        },
+        "shared_residual_tiles": shared_tiles,
+        "native_exact_fallback_tiles": native_fallbacks,
+        "representation": "global-coordinate symbolic equations shared across tiles",
+        "equation_metadata": equation_specs,
+    }
+
+
 def main() -> None:
     torch.set_num_threads(1)
     torch.manual_seed(SEED)
