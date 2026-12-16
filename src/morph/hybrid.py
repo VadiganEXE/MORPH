@@ -157,10 +157,18 @@ def fit_svd_equation_sparse(
         for encoded in (encode_equation(eq) for eq in equation_report.equations)
     )
     # Index + FP32 delta is the actual sparse payload, not a dense residual.
-    index_dtype = torch.uint32 if rows * cols < 2**32 else torch.uint64
+    if rows * cols <= 2**16:
+        index_dtype = torch.uint16
+    elif rows * cols < 2**32:
+        index_dtype = torch.uint32
+    else:
+        index_dtype = torch.uint64
     encoded_indices = indices.to(index_dtype).contiguous()
+    # Store correction deltas in the source tensor dtype. For FP16 weights
+    # this halves value bytes; the final decode already rounds to source dtype.
+    stored_values = values.to(dtype=source.dtype).contiguous()
     index_bytes = _tensor_bytes(encoded_indices)
-    value_bytes = _tensor_bytes(values)
+    value_bytes = _tensor_bytes(stored_values)
     sparse_blob = index_bytes + value_bytes
     svd_blob = _tensor_bytes(u) + _tensor_bytes(singular_values) + _tensor_bytes(vh)
     payload = (
@@ -178,7 +186,7 @@ def fit_svd_equation_sparse(
         singular_values=singular_values,
         vh=vh,
         correction_indices=indices,
-        correction_values=values,
+        correction_values=stored_values,
         reconstruction=reconstructed.to(dtype=source.dtype),
         relative_error=relative_error,
         equation_bytes=len(equation_blob) + 4,
