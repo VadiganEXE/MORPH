@@ -55,6 +55,27 @@ the residual remains dense. It currently supports
 2-D matrices and is an evolutionary search baseline, not yet a universal
 equation-discovery solution.
 
+## First symbolic-invention storage win (synthetic)
+
+The CI test generates a previously unseen two-coordinate sinusoid in a
+32×40 FP32 matrix and asks the inventor to rediscover it. The current run
+discovered an equivalent expression after evaluating 76 candidates:
+
+- Held-out relative residual error: 8.93e-8.
+- Binary equation encoding: 66 bytes.
+- Losslessly zlib-compressed residual: 899 bytes.
+- Original zlib-compressed matrix: 4,706 bytes.
+- Complete equation + compressed residual: 965 bytes.
+- Storage ratio against zlib baseline: **4.88×**.
+- Search time: approximately 5.2 seconds on the GitHub CPU runner.
+
+This is an actual storage win with no quantization: the residual is preserved
+losslessly in the original FP32 dtype and compressed with zlib. The source is
+deliberately generated from a compact equation, so this proves the inventor can
+rediscover a planted equation and exploit its residual structure. It does not
+establish that real pretrained weights contain comparable structure. That is
+the next benchmark.
+
 ## Core API
 
 ```python
