@@ -122,15 +122,11 @@ def synthetic_validation():
                   (127, 83, .010, 2.6), (37, 131, .008, 1.3)]
     for kr, kc, amp, phase in components:
         clean += amp * np.cos(2*np.pi*kr*r/h + 2*np.pi*kc*col/w + phase)
-    base = clean.astype(np.float16)
-    count = base.size
-    native = safetensors_blob("W", base.shape, {"format":"native"}, base.tobytes())
-    shuffled = safetensors_blob("W", base.shape, {"format":"shuffled"}, shuffle_fp16(base))
-    baseline = len(zstd_bytes(shuffled))
     reports = []
     for noise_ratio in (0.001, 0.005, 0.01, 0.02, 0.05):
         signal_rms = float(np.sqrt(np.mean(clean**2)))
         sample = (clean + rng.standard_normal((h,w))*signal_rms*noise_ratio).astype(np.float16)
+        baseline = len(zstd_bytes(safetensors_blob("W", sample.shape, {"format":"native"}, shuffle_fp16(sample))))
         models = discover_models(sample)
         model = models[16]
         equation = equation_from_model(sample.shape, model)
@@ -250,11 +246,9 @@ def main():
                 rest=decoded_residual[r0:r1,c0:c1]
                 m=rest.view(np.uint16)!=0
                 output[:,r0:r1] += x[:,c0:c1] @ eq.T
-                for local in range(r1-r0):
-                    nz=np.flatnonzero(m[local])
-                    if nz.size:
-                        delta=rest[local,nz].astype(np.float32)
-                        output[:,r0+local] += x[:,c0+nz] @ delta
+                # The residual is already a zero-grid tile: +0 at equation hits,
+                # FP16 delta at misses. GEMM consumes it directly without building W.
+                output[:,r0:r1] += x[:,c0:c1] @ rest.astype(np.float32).T
             activation_error=rel_l2(output,reference_output)
             item={
                 "tile_size":tile_size,"tile_count":len(tile_models),"model_terms_per_tile":k,
@@ -267,7 +261,7 @@ def main():
                 "storage_reduction_vs_native_zstd":1-len(packed)/len(native_z),
                 "storage_reduction_vs_shuffled_native_zstd":1-len(packed)/len(shuffled_z),
                 "pass":bool(weight_error<=ERROR_LIMIT and decode_error<=ERROR_LIMIT and
-                            activation_error<=0.01 and roundtrip_exact and len(packed)<len(shuffled_z))
+                            activation_error<=ERROR_LIMIT and roundtrip_exact and len(packed)<len(shuffled_z))
             }
             results.append(item)
             print(json.dumps({"stage":"candidate_complete",**item}),flush=True)
