@@ -30,7 +30,7 @@ TILE = int(os.environ.get("MORPH_TILE_SIZE", "64"))
 GRID = int(os.environ.get("MORPH_TILE_GRID", "4"))
 RESULT_SUFFIX = os.environ.get("MORPH_RESULT_SUFFIX", "")
 ERROR_LIMIT = 0.05
-RESIDUAL_BITS = (0, 2, 3, 4, 8)
+RESIDUAL_BITS = (0, 1, 2, 3, 4, 8)
 SCALE_FORMATS = ("fp16", "e8m0")
 SVD_RANKS = (2, 4, 8, 12, 16)
 CLUSTERS = (8, 16, 32)
@@ -589,7 +589,8 @@ def evaluate_tile(weight: torch.Tensor, x: torch.Tensor) -> dict:
     for name, base, base_bytes in base_candidates:
         residual = weight - base
         for bits in RESIDUAL_BITS:
-          for scale_format in (SCALE_FORMATS if bits else ("none",)):
+          formats = ("none",) if bits == 0 else (("e8m0",) if bits == 1 else SCALE_FORMATS)
+          for scale_format in formats:
             residual_hat, residual_bytes, residual_layout = quantize_residual(residual, bits, scale_format)
             reconstructed = base + residual_hat
             weight_error = float((reconstructed - weight).norm()) / norm
