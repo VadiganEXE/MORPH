@@ -25,7 +25,7 @@ ERROR_LIMIT = 0.05
 TILE_LIMIT = 0.05
 SEED = 20261216
 GLOBAL_DEGREES = tuple(range(7))
-LOCAL_DEGREES = tuple(range(5))
+LOCAL_DEGREES = tuple(range(6))
 
 
 def poly_basis(n: int, degree: int) -> torch.Tensor:
@@ -143,6 +143,33 @@ def decode_coefficients(
     return degrees, coeffs
 
 
+
+def decode_tile_residual(
+    payload: bytes, shape: tuple[int, int], packed_tile: torch.Tensor, scales_tile: torch.Tensor
+) -> torch.Tensor:
+    if not payload:
+        raise ValueError("empty tile residual payload")
+    if payload[:1] == b"E":
+        return decode_e2m1(payload[1:], shape)
+    if payload[:1] == b"N":
+        packed_size = packed_tile.numel()
+        scale_size = scales_tile.numel()
+        raw = payload[1:]
+        if len(raw) != packed_size + scale_size:
+            raise ValueError("invalid native MXFP4 tile payload length")
+        restored_packed = torch.frombuffer(
+            bytearray(raw[:packed_size]), dtype=torch.uint8
+        ).clone().reshape_as(packed_tile)
+        restored_scales = torch.frombuffer(
+            bytearray(raw[packed_size:]), dtype=torch.uint8
+        ).clone().reshape_as(scales_tile)
+        restored = decode_mxfp4(restored_packed, restored_scales).float()
+        if not torch.equal(restored, decode_mxfp4(packed_tile, scales_tile).float()):
+            raise AssertionError("native MXFP4 tile payload failed exact round-trip")
+        return restored
+    raise ValueError(f"unknown residual encoding tag {payload[:1]!r}")
+
+
 def relative_error(a: torch.Tensor, b: torch.Tensor) -> float:
     return float((a.float() - b.float()).norm() / b.float().norm().clamp_min(1e-12))
 
@@ -236,16 +263,32 @@ def main() -> None:
                 encoded = len(residual_payload) + terms * 2 + 12
                 if werr <= TILE_LIMIT and oerr <= TILE_LIMIT:
                     candidates.append((encoded, degree, coeff16, residual_payload, residual_hat, reconstructed, werr, oerr))
-            if not candidates:
-                raise RuntimeError(f"No tile equation met {TILE_LIMIT:.2%} error at tile {tr},{tc}")
-            chosen = min(candidates, key=lambda item: item[0])
-            _, degree, coeff16, residual_payload, residual_hat, reconstructed, werr, oerr = chosen
-            tile_degrees.append(degree)
-            tile_coeffs[tile_index, :coeff16.numel()] = coeff16.float()
-            decoded_residual = decode_e2m1(residual_payload, (TILE, TILE))
-            if not torch.equal(decoded_residual, residual_hat):
+            if candidates:
+                chosen = min(candidates, key=lambda item: item[0])
+                _, degree, coeff16, residual_payload, residual_hat, reconstructed, werr, oerr = chosen
+                tile_degrees.append(degree)
+                tile_coeffs[tile_index, :coeff16.numel()] = coeff16.float()
+                tagged_payload = b"E" + residual_payload
+            else:
+                # Exact source-format fallback prevents a difficult tile from
+                # forcing the entire matrix over the established error bound.
+                degree = 0
+                tile_degrees.append(degree)
+                tile_packed = packed[tr*TILE:(tr+1)*TILE, tc*TILE//2:(tc+1)*TILE//2].contiguous()
+                tile_scales = scales[tr*TILE:(tr+1)*TILE, tc*TILE//32:(tc+1)*TILE//32].contiguous()
+                native_payload = (
+                    bytes(tile_packed.untyped_storage()) + bytes(tile_scales.untyped_storage())
+                )
+                tagged_payload = b"N" + native_payload
+                reconstructed = tile
+                werr = 0.0
+                oerr = 0.0
+            tr_packed = packed[tr*TILE:(tr+1)*TILE, tc*TILE//2:(tc+1)*TILE//2].contiguous()
+            tr_scales = scales[tr*TILE:(tr+1)*TILE, tc*TILE//32:(tc+1)*TILE//32].contiguous()
+            decoded_residual = decode_tile_residual(tagged_payload, (TILE, TILE), tr_packed, tr_scales)
+            if candidates and not torch.equal(decoded_residual, residual_hat):
                 raise AssertionError("E2M1 residual payload failed exact round-trip")
-            tile_residuals.append(residual_payload)
+            tile_residuals.append(tagged_payload)
             tile_residual_tensors.append(decoded_residual)
             tile_reconstructions.append(reconstructed)
             tile_errors.append({"weight": werr, "activation": oerr, "degree": degree})
@@ -358,6 +401,7 @@ def main() -> None:
         "tile_local_mean_activation_error": sum(x["activation"] for x in tile_errors) / count,
         "tile_local_max_weight_error": max(x["weight"] for x in tile_errors),
         "tile_local_degree_counts": {str(d): tile_degrees.count(d) for d in LOCAL_DEGREES},
+        "native_exact_fallback_tiles": sum(1 for payload in tile_residuals if payload[:1] == b"N"),
         "selected_global_degree": best["global_degree"],
         "selected_representation": best.get("representation", "shared matrix-wide equations"),
         "shared_equations": best["shared_meta"]["shared_equations"],
