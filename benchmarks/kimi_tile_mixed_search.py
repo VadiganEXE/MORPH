@@ -314,6 +314,44 @@ def fit_dct_sparse(weight: torch.Tensor, fraction: float) -> tuple[torch.Tensor,
     return approximation, stored
 
 
+def fit_greedy_mixed_sequence(
+    weight: torch.Tensor, max_steps: int = 4
+) -> tuple[torch.Tensor, int, list[str]]:
+    residual = weight.clone()
+    total = torch.zeros_like(weight)
+    total_bytes = 0
+    selected_families: list[str] = []
+    for _ in range(max_steps):
+        proposals: list[tuple[str, torch.Tensor, int]] = [
+            ("row_column_additive", *fit_additive(residual)),
+            ("polynomial_2", *fit_poly(residual, 2)),
+            ("polynomial_3", *fit_poly(residual, 3)),
+            ("row_clusters_4", *fit_vector_clusters(residual, 4, "row")),
+            ("column_clusters_4", *fit_vector_clusters(residual, 4, "column")),
+            ("dct_sparse_05", *fit_dct_sparse(residual, 0.05)),
+        ]
+        svd_factors = torch.linalg.svd(residual, full_matrices=False)
+        proposals.extend([
+            ("svd_rank_1", *fit_svd(residual, 1, svd_factors)),
+            ("svd_rank_2", *fit_svd(residual, 2, svd_factors)),
+        ])
+        current_energy = float(residual.square().sum())
+        scored = []
+        for family, component, component_bytes in proposals:
+            remaining_energy = float((residual - component).square().sum())
+            improvement = max(0.0, current_energy - remaining_energy)
+            score = improvement / max(component_bytes, 1)
+            scored.append((score, family, component, component_bytes))
+        score, family, component, component_bytes = max(scored, key=lambda item: item[0])
+        if score <= 0.0:
+            break
+        total.add_(component)
+        residual.sub_(component)
+        total_bytes += component_bytes + 4
+        selected_families.append(family)
+    return total, total_bytes, selected_families
+
+
 def candidates(weight: torch.Tensor) -> list[tuple[str, torch.Tensor, int]]:
     found: list[tuple[str, torch.Tensor, int]] = [("zero_base", torch.zeros_like(weight), 0)]
     found.append(("row_column_additive", *fit_additive(weight)))
@@ -329,6 +367,9 @@ def candidates(weight: torch.Tensor) -> list[tuple[str, torch.Tensor, int]]:
         found.append((f"svd_rank_{rank}", *fit_svd(weight, rank, factors)))
     for clusters in CLUSTERS:
         found.append((f"value_clusters_{clusters}", *fit_clusters(weight, clusters)))
+    greedy, greedy_bytes, greedy_families = fit_greedy_mixed_sequence(weight, max_steps=4)
+    if greedy_families:
+        found.append(("greedy_mixed_" + "_then_".join(greedy_families), greedy, greedy_bytes))
 
     # Sequential residual fitting: polynomial first, then a low-rank correction;
     # and low-rank first, then a polynomial correction. Every parameter is counted.
@@ -439,7 +480,7 @@ def main() -> None:
         "sparse_residual_keep_fractions": [0.125, 0.25, 0.50, 0.75],
         "residual_scale_formats_tested": list(SCALE_FORMATS),
         "residual_code_stream": "bit-packed signed codes; zlib level 9 used only when smaller than raw packed bytes",
-        "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting"],
+        "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting", "greedy_mixed_residual_sequence"],
         "selection_rule": "smallest actual encoded representation satisfying both <=5% relative weight error and <=5% relative activation output error",
         "activation_test": f"{BATCH} seeded Gaussian input vectors per tile; preliminary operator test, not a calibration corpus",
         "matrices": [],
