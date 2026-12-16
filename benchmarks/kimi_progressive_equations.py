@@ -37,7 +37,7 @@ def main() -> None:
         "dataset": REPO,
         "bundle": BUNDLE,
         "tile_shape": [TILE, TILE],
-        "targets_explained_energy": list(TARGETS),
+        "target_position_coverage": list(TARGETS),
         "method": "one greedy fit per tile; residual peeled incrementally and retained; seven ordered energy checkpoints",
         "matrices": [],
     }
@@ -63,12 +63,13 @@ def main() -> None:
 
             def on_progress(metrics, residual, equations):
                 for target in TARGETS:
-                    if target not in captured and metrics["explained_energy_fraction"] >= target:
+                    if target not in captured and metrics["represented_position_fraction"] >= target:
                         output_error = relative_output_error(x, residual, tile.float())
                         captured[target] = {
                             "target_explained_energy": target,
                             "reached": True,
-                            "achieved_explained_energy": metrics["explained_energy_fraction"],
+                            "achieved_position_coverage": metrics["represented_position_fraction"],
+                            "explained_energy_fraction": metrics["explained_energy_fraction"],
                             "residual_l2_fraction": metrics["residual_l2_fraction"],
                             "residual_nonzero_fraction": metrics["residual_nonzero_fraction"],
                             "equation_count": metrics["equation_count"],
@@ -82,7 +83,7 @@ def main() -> None:
                 degree=1,
                 moduli=(2, 3, 5),
                 max_equations=48,
-                target_explained_energy=0.95,
+                target_residual_fraction=0.05,
                 progress_callback=on_progress,
             )
             reconstructed = operator.dense_weight().float()
@@ -98,7 +99,7 @@ def main() -> None:
             rows = []
             for target in TARGETS:
                 rows.append(captured.get(target, {
-                    "target_explained_energy": target,
+                    "target_position_coverage": target,
                     "reached": False,
                 }))
             result = {
@@ -109,11 +110,11 @@ def main() -> None:
                 "tile_shape": list(tile.shape),
                 "targets": rows,
                 "final": {
-                    "reached_95_percent_energy": 0.95 in captured,
-                    "achieved_explained_energy": (
-                        captured[0.95]["achieved_explained_energy"]
+                    "reached_95_percent_position_coverage": 0.95 in captured,
+                    "achieved_position_coverage": (
+                        captured[0.95]["achieved_position_coverage"]
                         if 0.95 in captured else
-                        max((x["achieved_explained_energy"] for x in captured.values()), default=0.0)
+                        max((x["achieved_position_coverage"] for x in captured.values()), default=0.0)
                     ),
                     "equation_count": report.equation_count,
                     "residual_values": report.residual_values,
@@ -136,7 +137,7 @@ def main() -> None:
     lines = [
         "# MORPH — progressive equations on real Kimi K3.1 weight tiles",
         "",
-        "Each row is a checkpoint from one incremental greedy fit, not an independent refit.",
+        "Each row is a checkpoint from one incremental greedy fit, not an independent refit. Coverage means the fraction of original matrix positions whose residual has been driven to zero."
         "Residuals are retained. Output error column measures the error if the residual were omitted.",
         f"Source: {REPO} / {BUNDLE}; tile: {TILE}×{TILE}; ten actual weight tiles.",
         "",
@@ -145,19 +146,19 @@ def main() -> None:
         lines.extend([
             f"## Layer {matrix['layer']} / {matrix['projection']}",
             "",
-            "| Target explained energy | Achieved | Residual L2 (omitted-error) | Output error if residual omitted | Residual nonzeros | Equations | Equation coefficients |",
-            "|---:|---:|---:|---:|---:|---:|---:|",
+            "| Target position coverage | Achieved position coverage | Explained energy | Residual L2 if omitted | Output error if residual omitted | Residual nonzeros | Equations | Equation coefficients |"
+            "|---:|---:|---:|---:|---:|---:|---:|---:|"
         ])
         for row in matrix["targets"]:
             if row.get("reached"):
                 lines.append(
-                    f"| {row['target_explained_energy']:.0%} | {row['achieved_explained_energy']:.2%} | "
-                    f"{row['residual_l2_fraction']:.2%} | {row['output_error_if_residual_omitted']:.2%} | "
-                    f"{row['residual_nonzero_fraction']:.2%} | {row['equation_count']} | "
-                    f"{row['equation_parameters']} |"
+                    f"| {row['target_position_coverage']:.0%} | {row['achieved_position_coverage']:.2%} | "
+                    f"{row['explained_energy_fraction']:.2%} | {row['residual_l2_fraction']:.2%} | "
+                    f"{row['output_error_if_residual_omitted']:.2%} | {row['residual_nonzero_fraction']:.2%} | "
+                    f"{row['equation_count']} | {row['equation_parameters']} |"
                 )
             else:
-                lines.append(f"| {row['target_explained_energy']:.0%} | not reached | — | — | — | — | — |")
+                lines.append(f"| {row['target_position_coverage']:.0%} | not reached | — | — | — | — | — | — |")
         final = matrix["final"]
         lines.extend([
             "",
@@ -173,7 +174,7 @@ def main() -> None:
         "result_file": "kimi_progressive_equation_results.json",
         "matrices_tested": len(output["matrices"]),
         "all_matrices_reached_95": all(
-            m["final"]["reached_95_percent_energy"] for m in output["matrices"]
+            m["final"]["reached_95_percent_position_coverage"] for m in output["matrices"]
         ),
     }, indent=2))
 
