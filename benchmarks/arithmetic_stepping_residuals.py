@@ -30,21 +30,29 @@ def raw(a):
     return np.ascontiguousarray(a).tobytes()
 
 def pack_bits(values, bits):
-    v=np.asarray(values,dtype=np.uint32).ravel()
-    out=bytearray((len(v)*bits+7)//8)
-    for i,x in enumerate(v):
-        p=i*bits; b=p>>3; s=p&7; q=int(x)<<s
-        out[b] |= q&255
-        if s+bits>8: out[b+1] |= (q>>8)&255
-        if s+bits>16: out[b+2] |= (q>>16)&255
-    return bytes(out)
+    v=np.asarray(values,dtype=np.uint64).ravel()
+    positions=np.arange(v.size,dtype=np.uint64)*bits
+    byte_index=(positions>>3).astype(np.int64)
+    shift=(positions&7).astype(np.uint64)
+    out=np.zeros((v.size*bits+7)//8,dtype=np.uint8)
+    for j in range((bits+14)//8):
+        target=byte_index+j
+        valid=target<out.size
+        part=((v<<shift)>>(8*j))&255
+        np.bitwise_or.at(out,target[valid],part[valid].astype(np.uint8))
+    return out.tobytes()
 
 def unpack_bits(data,count,bits):
-    out=np.empty(count,dtype=np.uint32)
-    for i in range(count):
-        p=i*bits; b=p>>3; s=p&7
-        out[i]=(int.from_bytes(data[b:b+3],"little")>>s)&((1<<bits)-1)
-    return out
+    src=np.frombuffer(data,dtype=np.uint8)
+    positions=np.arange(count,dtype=np.uint64)*bits
+    byte_index=(positions>>3).astype(np.int64)
+    shift=(positions&7).astype(np.uint64)
+    word=np.zeros(count,dtype=np.uint64)
+    for j in range((bits+14)//8):
+        target=byte_index+j
+        valid=target<src.size
+        word |= np.where(valid,src[np.minimum(target,src.size-1)].astype(np.uint64),0) << (8*j)
+    return ((word>>shift)&((1<<bits)-1)).astype(np.uint32)
 
 def choose_starts(x, steps, phases=128):
     lo,hi=float(np.min(x)),float(np.max(x))
