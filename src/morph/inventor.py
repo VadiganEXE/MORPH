@@ -1,0 +1,382 @@
+"""Evolutionary symbolic regression for discovering compact weight equations.
+
+The inventor searches expression trees rather than a fixed catalogue of complete
+equations. Numeric constants are optimized per candidate; structures are mutated
+and recombined through an evolutionary population. Every accepted equation must
+reduce held-out residual error. This is a research engine, not a guarantee that
+arbitrary trained weights are compressible.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+import random
+import time
+from typing import Any
+
+import torch
+from torch import Tensor
+
+
+Expr = tuple[Any, ...]
+_UNARY = ("sin", "cos", "tanh", "abs", "square", "cube", "sqrtabs", "logabs", "expneg")
+_BINARY = ("add", "sub", "mul", "div")
+
+
+@dataclass(frozen=True)
+class InventedEquation:
+    expression: str
+    structure: Expr
+    constants: tuple[float, ...]
+    scale: float
+    bias: float
+    train_r2: float
+    validation_r2: float
+    complexity: int
+
+    def evaluate(self, coordinates: Tensor) -> Tensor:
+        values = torch.tensor(self.constants, dtype=coordinates.dtype, device=coordinates.device)
+        raw = _evaluate(self.structure, coordinates, values)
+        return self.scale * raw + self.bias
+
+
+@dataclass(frozen=True)
+class InventorReport:
+    shape: tuple[int, ...]
+    equations: tuple[InventedEquation, ...]
+    reconstruction: Tensor
+    residual: Tensor
+    equation_bytes: int
+    residual_bytes: int
+    original_bytes: int
+    represented_bytes: int
+    relative_error: float
+    train_seconds: float
+    candidate_count: int
+    validation_error: float
+
+    @property
+    def storage_ratio(self) -> float:
+        return self.original_bytes / max(self.represented_bytes, 1)
+
+
+def _count(node: Expr) -> int:
+    return 1 + sum(_count(child) for child in node[1:] if isinstance(child, tuple))
+
+
+def _constant_count(node: Expr) -> int:
+    return int(node[0] == "c") + sum(
+        _constant_count(child) for child in node[1:] if isinstance(child, tuple)
+    )
+
+
+def _evaluate(node: Expr, xy: Tensor, constants: Tensor) -> Tensor:
+    op = node[0]
+    if op == "x":
+        return xy[:, 0]
+    if op == "y":
+        return xy[:, 1]
+    if op == "c":
+        return constants[node[1]].expand(xy.shape[0])
+    if op in _UNARY:
+        value = _evaluate(node[1], xy, constants)
+        if op == "sin":
+            return torch.sin(value)
+        if op == "cos":
+            return torch.cos(value)
+        if op == "tanh":
+            return torch.tanh(value)
+        if op == "abs":
+            return value.abs()
+        if op == "square":
+            return value.square()
+        if op == "cube":
+            return value.clamp(-20, 20).pow(3)
+        if op == "sqrtabs":
+            return torch.sqrt(value.abs() + 1e-8)
+        if op == "logabs":
+            return torch.log1p(value.abs())
+        if op == "expneg":
+            return torch.exp(-value.abs().clamp(max=20))
+    left = _evaluate(node[1], xy, constants)
+    right = _evaluate(node[2], xy, constants)
+    if op == "add":
+        return left + right
+    if op == "sub":
+        return left - right
+    if op == "mul":
+        return left * right
+    if op == "div":
+        return left / (right.abs() + 0.05)
+    raise ValueError(f"unknown expression operation: {op}")
+
+
+def _render(node: Expr, constants: tuple[float, ...]) -> str:
+    op = node[0]
+    if op == "x":
+        return "x"
+    if op == "y":
+        return "y"
+    if op == "c":
+        return f"{constants[node[1]]:.5g}"
+    if op in _UNARY:
+        names = {"square": "sq", "cube": "cube", "sqrtabs": "sqrt|.|",
+                 "logabs": "log1p|.|", "expneg": "exp(-|.|)"}
+        return f"{names.get(op, op)}({_render(node[1], constants)})"
+    symbols = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
+    return f"({_render(node[1], constants)}{symbols[op]}{_render(node[2], constants)})"
+
+
+def _new_constant(constants: list[float], rng: random.Random, value: float | None = None) -> Expr:
+    constants.append(rng.uniform(-2.0, 2.0) if value is None else value)
+    return ("c", len(constants) - 1)
+
+
+def _random_expr(rng: random.Random, constants: list[float], depth: int) -> Expr:
+    if depth <= 0 or rng.random() < 0.24:
+        choice = rng.randrange(3)
+        return ("x",) if choice == 0 else (("y",) if choice == 1 else _new_constant(constants, rng))
+    if rng.random() < 0.48:
+        op = rng.choice(_UNARY)
+        return (op, _random_expr(rng, constants, depth - 1))
+    op = rng.choice(_BINARY)
+    return (op, _random_expr(rng, constants, depth - 1),
+            _random_expr(rng, constants, depth - 1))
+
+
+def _seed_population(rng: random.Random) -> list[tuple[Expr, list[float]]]:
+    population: list[tuple[Expr, list[float]]] = []
+    # These are structural starting points, not a closed equation catalogue:
+    # subsequent mutation can nest and combine them arbitrarily.
+    for op in ("sin", "cos", "tanh"):
+        for axes in (("x",), ("y",), ("add", ("x",), ("y",))):
+            for _ in range(2):
+                constants: list[float] = []
+                inner = axes
+                if axes[0] == "add":
+                    left = ("mul", _new_constant(constants, rng), ("x",))
+                    right = ("mul", _new_constant(constants, rng), ("y",))
+                    inner = ("add", left, right)
+                else:
+                    inner = ("mul", _new_constant(constants, rng), axes)
+                inner = ( "add", inner, _new_constant(constants, rng))
+                population.append(((op, inner), constants))
+    for _ in range(24):
+        constants = []
+        population.append((_random_expr(rng, constants, 3), constants))
+    return population
+
+
+def _mutate(parent: Expr, parent_constants: list[float], rng: random.Random) -> tuple[Expr, list[float]]:
+    constants = list(parent_constants)
+
+    def mutate(node: Expr, depth: int) -> Expr:
+        if depth > 0 and rng.random() < 0.28:
+            return _random_expr(rng, constants, rng.randint(0, 2))
+        op = node[0]
+        if op == "c":
+            if rng.random() < 0.65:
+                constants[node[1]] += rng.gauss(0.0, 0.7)
+            return node
+        if op in ("x", "y"):
+            return node
+        if op in _UNARY:
+            return (op, mutate(node[1], depth + 1))
+        return (op, mutate(node[1], depth + 1), mutate(node[2], depth + 1))
+
+    candidate = mutate(parent, 0)
+    if rng.random() < 0.25:
+        candidate = _random_expr(rng, constants, 3)
+    return candidate, constants
+
+
+def _fit(
+    structure: Expr,
+    initial_constants: list[float],
+    xy: Tensor,
+    target: Tensor,
+    train: Tensor,
+    valid: Tensor,
+    steps: int,
+) -> tuple[InventedEquation, Tensor, float]:
+    device, dtype = xy.device, xy.dtype
+    c0 = torch.tensor(initial_constants, device=device, dtype=dtype)
+    if c0.numel() == 0:
+        c0 = torch.empty(0, device=device, dtype=dtype)
+    c = torch.nn.Parameter(c0.clone())
+    affine = torch.nn.Parameter(torch.tensor([1.0, 0.0], device=device, dtype=dtype))
+    parameters = [affine] + ([c] if c.numel() else [])
+    optimizer = torch.optim.Adam(parameters, lr=0.035)
+    best_loss = float("inf")
+    best_state: tuple[Tensor, Tensor] | None = None
+    for _ in range(steps):
+        optimizer.zero_grad(set_to_none=True)
+        raw = _evaluate(structure, xy[train], c)
+        pred = affine[0] * raw + affine[1]
+        loss = (pred - target[train]).square().mean()
+        if not torch.isfinite(loss):
+            break
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(parameters, 10.0)
+        optimizer.step()
+        value = float(loss.detach())
+        if value < best_loss:
+            best_loss = value
+            best_state = (c.detach().clone(), affine.detach().clone())
+    if best_state is None:
+        raise ValueError("candidate produced non-finite values")
+    c_best, a_best = best_state
+    raw_all = _evaluate(structure, xy, c_best)
+    prediction = a_best[0] * raw_all + a_best[1]
+    train_base = target[train].square().mean().clamp_min(1e-20)
+    valid_base = target[valid].square().mean().clamp_min(1e-20)
+    train_r2 = 1.0 - float((prediction[train] - target[train]).square().mean() / train_base)
+    valid_r2 = 1.0 - float((prediction[valid] - target[valid]).square().mean() / valid_base)
+    constants = tuple(float(v) for v in c_best)
+    equation = InventedEquation(
+        expression=_render(structure, constants),
+        structure=structure,
+        constants=constants,
+        scale=float(a_best[0]),
+        bias=float(a_best[1]),
+        train_r2=train_r2,
+        validation_r2=valid_r2,
+        complexity=_count(structure),
+    )
+    # Exact compact binary accounting: AST opcodes + float64 constants + affine.
+    estimated_bytes = _count(structure) * 2 + len(constants) * 8 + 16
+    return equation, prediction.detach(), estimated_bytes
+
+
+def _coordinate_grid(shape: tuple[int, int], dtype: torch.dtype) -> Tensor:
+    rows = torch.linspace(-1.0, 1.0, shape[0], dtype=dtype)
+    cols = torch.linspace(-1.0, 1.0, shape[1], dtype=dtype)
+    yy, xx = torch.meshgrid(rows, cols, indexing="ij")
+    return torch.stack((xx.reshape(-1), yy.reshape(-1)), dim=1)
+
+
+def invent_equations(
+    weight: Tensor,
+    *,
+    max_equations: int = 8,
+    population_size: int = 40,
+    generations: int = 4,
+    optimization_steps: int = 70,
+    min_validation_r2: float = 0.02,
+    max_relative_error: float = 0.05,
+    seed: int = 1234,
+) -> InventorReport:
+    """Discover additive symbolic equations for a 2-D matrix.
+
+    Coordinates are normalized to [-1, 1]. Candidates are evolved and their
+    constants fitted on a deterministic training split. Acceptance is based
+    on held-out residual reduction. Unexplained residual values are retained
+    losslessly in the report; compression claims include that full residual.
+    """
+    if weight.ndim != 2 or not weight.is_floating_point():
+        raise ValueError("invent_equations expects a floating-point 2-D matrix")
+    if max_equations < 1 or population_size < 8 or generations < 1:
+        raise ValueError("max_equations/generations must be positive and population_size >= 8")
+    started = time.perf_counter()
+    original = weight.detach().to(device="cpu", dtype=torch.float64).contiguous()
+    shape = tuple(original.shape)
+    xy = _coordinate_grid(shape, torch.float64)
+    target0 = original.reshape(-1)
+    count = target0.numel()
+    # Stable coordinate hash gives a spatially mixed holdout set.
+    ids = torch.arange(count, dtype=torch.int64)
+    hashed = (ids ^ (ids >> 16)) * 0x45D9F3B
+    hashed = (hashed ^ (hashed >> 16)) * 0x45D9F3B
+    hashed = hashed ^ (hashed >> 16)
+    train = (hashed & 7) != 0
+    valid = ~train
+    residual = target0.clone()
+    reconstruction = torch.zeros_like(target0)
+    rng = random.Random(seed)
+    equations: list[InventedEquation] = []
+    candidate_count = 0
+    equation_bytes = 0
+    original_energy = float(target0.square().sum().clamp_min(1e-30))
+
+    for _round in range(max_equations):
+        population = _seed_population(rng)
+        scored: list[tuple[float, InventedEquation, Tensor, int, Expr, list[float]]] = []
+        for generation in range(generations):
+            generation_scored = []
+            for structure, constants in population[:population_size]:
+                candidate_count += 1
+                try:
+                    equation, prediction, encoded_bytes = _fit(
+                        structure, constants, xy, residual, train, valid, optimization_steps
+                    )
+                except (RuntimeError, ValueError, OverflowError):
+                    continue
+                # Require both training and held-out improvements. Penalize
+                # expression complexity, but don't let a tiny formula beat a
+                # materially better equation solely on byte count.
+                if equation.validation_r2 <= min_validation_r2 or equation.train_r2 <= 0:
+                    continue
+                score = equation.validation_r2 / max(encoded_bytes, 1)
+                item = (score, equation, prediction, encoded_bytes, structure, list(equation.constants))
+                generation_scored.append(item)
+            generation_scored.sort(key=lambda item: item[0], reverse=True)
+            if generation_scored:
+                scored.extend(generation_scored[:8])
+            parents = generation_scored[: max(2, min(8, len(generation_scored)))]
+            if not parents:
+                break
+            next_population = []
+            for parent in parents:
+                next_population.append((parent[4], parent[5]))
+                for _ in range(max(1, population_size // len(parents) - 1)):
+                    next_population.append(_mutate(parent[4], parent[5], rng))
+            population = next_population[:population_size]
+        if not scored:
+            break
+        scored.sort(key=lambda item: item[0], reverse=True)
+        accepted = None
+        before = float(residual[valid].square().sum())
+        for item in scored:
+            _, equation, prediction, encoded_bytes, _, _ = item
+            after = float((residual[valid] - prediction[valid]).square().sum())
+            if after < before * (1.0 - min_validation_r2):
+                accepted = item
+                break
+        if accepted is None:
+            break
+        _, equation, prediction, encoded_bytes, _, _ = accepted
+        residual -= prediction
+        reconstruction += prediction
+        equations.append(equation)
+        equation_bytes += encoded_bytes
+        # Stop if held-out residual is already within requested relative error.
+        validation_relative = math.sqrt(float(residual[valid].square().sum()) /
+                                        max(float(target0[valid].square().sum()), 1e-30))
+        if validation_relative <= max_relative_error:
+            break
+
+    # Residual is serialized losslessly in source dtype. This is deliberately
+    # conservative: no hidden quantization and no false sparse-residual win.
+    source_element_bytes = weight.element_size()
+    residual_cast = residual.to(dtype=weight.dtype)
+    residual_bytes = residual_cast.numel() * source_element_bytes
+    equation_bytes += 8 * 2  # per-equation affine/record framing allowance
+    represented_bytes = equation_bytes + residual_bytes
+    relative_error = float(torch.linalg.vector_norm((reconstruction + residual).reshape(shape) - original) /
+                           torch.linalg.vector_norm(original).clamp_min(1e-30))
+    validation_error = math.sqrt(float(residual[valid].square().sum()) /
+                                 max(float(target0[valid].square().sum()), 1e-30))
+    return InventorReport(
+        shape=shape,
+        equations=tuple(equations),
+        reconstruction=reconstruction.reshape(shape),
+        residual=residual_cast.reshape(shape),
+        equation_bytes=equation_bytes,
+        residual_bytes=residual_bytes,
+        original_bytes=weight.numel() * source_element_bytes,
+        represented_bytes=represented_bytes,
+        relative_error=relative_error,
+        train_seconds=time.perf_counter() - started,
+        candidate_count=candidate_count,
+        validation_error=validation_error,
+    )
