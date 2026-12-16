@@ -61,21 +61,28 @@ def choose_equation(weight: Tensor, candidates: Iterable[dict[str, Any]], tol: f
         raise ValueError("no candidate meets the relative-L2 error limit")
     return best, best_metrics
 
-def encode_residual(weight: Tensor, spec: dict[str, Any], tol: float):
+def encode_residual(weight: Tensor, spec: dict[str, Any], tol: float, residual_mode: str = "delta"):
     if weight.ndim != 2 or not weight.is_floating_point():
         raise TypeError("weight must be a 2-D floating-point tensor")
     if tol < 0: raise ValueError("tol must be nonnegative")
+    if residual_mode not in ("delta", "original"):
+        raise ValueError("residual_mode must be 'delta' or 'original'")
     original = weight.detach().to(torch.float16)
     eq = equation_grid(tuple(original.shape), spec, original.device)
-    hit = (original.float() - eq).abs() <= tol
-    residual = original.clone()
+    diff = original.float() - eq
+    hit = diff.abs() <= tol
+    # Delta mode stores only the FP16 correction at misses. This makes the
+    # serialized representation and equation-first runtime use the same model.
+    residual = (diff.to(torch.float16) if residual_mode == "delta" else original.clone())
     residual[hit] = 0.0
-    zero_miss = (~hit) & (original == 0)
+    zero_miss = (~hit) & (residual == 0)
     residual[zero_miss] = -0.0
-    reconstructed = torch.where(hit, eq, original.float())
+    reconstructed = eq + residual.float()
+    if residual_mode == "original":
+        reconstructed = torch.where(hit, eq, original.float())
     norm = torch.linalg.vector_norm(original.float()).clamp_min(torch.finfo(torch.float32).tiny)
-    metadata = {"version": 1, "shape": list(original.shape), "dtype": "F16",
-                "tol": float(tol), "equation": spec,
+    metadata = {"version": 2, "shape": list(original.shape), "dtype": "F16",
+                "tol": float(tol), "equation": spec, "residual_mode": residual_mode,
                 "hit_fraction": float(hit.float().mean()),
                 "relative_l2": float(torch.linalg.vector_norm(reconstructed-original.float())/norm),
                 "zero_miss_count": int(zero_miss.sum())}
@@ -154,7 +161,10 @@ def vector_matmul(x: Tensor, residual: Tensor, metadata: dict[str, Any], row_blo
             nz = torch.nonzero(miss, as_tuple=False).flatten()
             value = flat @ eq
             if nz.numel():
-                value = value + flat[:, nz] @ (r[row, nz].float() - eq[nz])
+                correction = r[row, nz].float()
+                if metadata.get("residual_mode", "original") == "original":
+                    correction = correction - eq[nz]
+                value = value + flat[:, nz] @ correction
             result[:, row] = value
     return result.reshape(*x.shape[:-1], out_features)
 
