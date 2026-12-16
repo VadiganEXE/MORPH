@@ -76,6 +76,29 @@ rediscover a planted equation and exploit its residual structure. It does not
 establish that real pretrained weights contain comparable structure. That is
 the next benchmark.
 
+## First real Kimi tile result
+
+The first real-weight run tested rows 0:128 and columns 0:128 of
+`language_model.model.layers.1.block_sparse_moe.experts.0.w1` from
+`AlephFunk/Kimi-K3.1-Pro-expert-slices-0-15`. The source is native MXFP4
+E2M1 + E8M0 group-32 scales, decoded to FP16 for the equation fit.
+
+- Candidate attempts: 512.
+- Accepted equations: **0**.
+- Original decoded-FP16 zlib bytes: 10,892.
+- Residual zlib bytes: 10,892.
+- Equation framing overhead: 4 bytes.
+- Total equation + residual: 10,896 bytes.
+- Native MXFP4 tile zlib bytes: 7,993.
+- Search time: 18.84 seconds.
+
+This tile did not contain a held-out coordinate equation under the current
+grammar and acceptance threshold. MORPH did not compress it: the representation
+was effectively the original decoded residual, and it was larger than native
+MXFP4. This is a measured negative result for one 128×128 tile, not proof that
+other regions, projections, or richer feature grammars have no exploitable
+structure.
+
 ## Core API
 
 ```python
