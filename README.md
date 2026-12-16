@@ -134,6 +134,29 @@ serialized payload bytes and reconstruction error on real weight matrices;
 SVD factors and sparse indices can cost more than the original tensor when
 the matrix has no exploitable structure.
 
+### First hybrid stress-test result
+
+A synthetic 24×32 matrix containing a rank-1 component, a sinusoidal component,
+and three deliberately corrupted coordinates was reconstructed using rank-1
+SVD, two discovered equations, and sparse corrections.
+
+At a 1% relative Frobenius error budget:
+- Two equations discovered from 152 candidate evaluations.
+- 453 sparse coordinate corrections.
+- Equation encoding: 144 bytes.
+- SVD factors: 228 bytes.
+- Sparse indices + values: 3,624 bytes.
+- Complete payload after zlib: 3,061 bytes.
+- Original FP32 matrix after zlib: 2,890 bytes.
+- Relative reconstruction error: 0.996%.
+- Storage ratio against zlib baseline: **0.944×** (5.6% larger).
+
+The test passes reconstruction and decoder checks, but this is not a compression
+win. It shows the correction-mask mechanism works while also exposing the
+critical bottleneck: sparse corrections can dominate the payload. The next
+optimization must jointly choose SVD rank, equation coverage, and correction
+count by final serialized bytes—not optimize equation fit in isolation.
+
 ## Core API
 
 ```python
