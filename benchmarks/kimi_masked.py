@@ -42,6 +42,14 @@ def main() -> None:
         seed=20261216,
     )
     decoded_payload = report.decode()
+    generator = torch.Generator(device="cpu").manual_seed(20261216)
+    probe = torch.randn((256, TILE), generator=generator, dtype=torch.float32)
+    reference_output = weight.float() @ probe.T
+    reconstructed_output = decoded_payload.float() @ probe.T
+    activation_relative_error = float(
+        torch.linalg.vector_norm(reconstructed_output - reference_output)
+        / torch.linalg.vector_norm(reference_output).clamp_min(1e-30)
+    )
     if not torch.equal(decoded_payload, report.reconstruction):
         raise AssertionError("serialized decoder differs from encoder reconstruction")
     result = {
@@ -60,6 +68,8 @@ def main() -> None:
         "override_count": report.override_count,
         "override_fraction": 1.0 - report.hit_rate,
         "relative_frobenius_error": report.relative_error,
+        "random_activation_probe_relative_error": activation_relative_error,
+        "random_activation_probe_count": int(probe.shape[0]),
         "equation_bytes": report.equation_bytes,
         "svd_bytes": report.svd_bytes,
         "packed_mask_bytes": report.mask_bytes,
