@@ -35,9 +35,10 @@ def rel_l2(a, b):
                  max(np.linalg.norm(b.astype(np.float64).ravel()), 1e-30))
 
 def best_tol(w, eq):
-    diff = np.abs(w.astype(np.float32) - eq)
-    lo, hi = 0.0, float(np.quantile(diff, 0.9999))
-    for _ in range(28):
+    eq16 = eq.astype(np.float16).astype(np.float32)
+    diff = np.abs(w.astype(np.float32) - eq16)
+    lo, hi = 0.0, float(np.max(diff))
+    for _ in range(20):
         mid = (lo + hi) * 0.5
         err = float(np.linalg.norm(np.where(diff <= mid, 0.0, diff).astype(np.float64)) /
                     max(np.linalg.norm(w.astype(np.float64)), 1e-30))
@@ -47,7 +48,10 @@ def best_tol(w, eq):
             hi = mid
     hit = diff <= lo
     residual = np.where(hit, 0.0, w).astype(np.float16)
-    recon = eq.astype(np.float16).astype(np.float32) + np.where(hit, 0.0, w.astype(np.float32)-eq).astype(np.float32)
+    # +0 is the equation-hit sentinel. Reserve -0 as an escaped exact-zero miss.
+    zero_miss = (~hit) & (w == 0)
+    residual[zero_miss] = np.float16(-0.0)
+    recon = np.where(hit, eq16, w.astype(np.float32))
     return lo, hit, residual, rel_l2(recon, w)
 
 def shuffle_fp16(a):
@@ -100,14 +104,14 @@ def main():
     # Candidate deterministic equations. The same single formula applies to
     # every weight; no equation IDs, coordinate maps, or per-weight metadata.
     specs=[{"kind":"zero"}]
-    steps=[0.0002,0.0005,0.001,0.002,0.003,0.005,0.007,0.011,0.013,0.017,0.019,0.023,0.031,0.053,0.071,0.127]
-    periods=[0.02,0.04,0.06,0.08,0.16,0.30,0.70,2.0]
+    steps=[0.0005,0.002,0.003,0.005,0.007,0.011,0.023,0.053]
+    periods=[0.06,0.16,0.30,0.70,2.0]
     for s in steps:
         for p in periods:
             for phase in (0.0, s*0.5):
                 specs.append({"kind":"mod","step":s,"phase":phase,"period":p})
-    for amp in (0.03,0.06,0.12,0.20):
-        for freq in (0.001,0.003,0.007,0.011,0.017,0.023,0.053):
+    for amp in (0.06,0.12,0.20):
+        for freq in (0.003,0.011,0.023,0.053):
             specs.append({"kind":"sine","amp":amp,"freq":freq,"phase":0.0,"offset":0.0})
 
     evaluated=[]
@@ -119,7 +123,7 @@ def main():
         blob=safetensors_blob(KEY,[rows,cols],meta,shuffled)
         packed=zstd_bytes(blob)
         evaluated.append({"spec":spec,"tol":tol,"hit_rate":float(hit.mean()),"error":err,
-                          "nonzero_residuals":int(np.count_nonzero(residual)),
+                          "nonzero_residuals":int(np.count_nonzero(residual.view(np.uint16))),
                           "raw_residual_bytes":len(shuffled),"container_bytes":len(blob),
                           "zstd_bytes":len(packed),"packed":packed,"meta":meta})
     evaluated.sort(key=lambda x:x["zstd_bytes"])
@@ -153,7 +157,8 @@ def main():
         ], w.size).reshape(rows,cols)
     eq=equation(best["spec"],idx).astype(np.float16)
     # residual zero => equation weight; residual nonzero => exact original weight.
-    reconstructed=np.where(residual==0,eq,residual).astype(np.float16)
+    miss_mask=residual.view(np.uint16)!=0
+    reconstructed=np.where(miss_mask,residual,eq).astype(np.float16)
     decode_error=rel_l2(reconstructed,w)
     rng=np.random.default_rng(SEED)
     x=rng.standard_normal((32,cols),dtype=np.float32)
@@ -165,7 +170,7 @@ def main():
         eq_block=equation(best["spec"],idx[r0:r1]).astype(np.float32)
         y=x @ eq_block.T
         for local,r in enumerate(range(r0,r1)):
-            nz=np.flatnonzero(residual[r])
+            nz=np.flatnonzero(residual[r].view(np.uint16))
             if nz.size:
                 delta=residual[r,nz].astype(np.float32)-eq_block[local,nz]
                 y[:,local] += x[:,nz] @ delta
@@ -188,6 +193,7 @@ def main():
       "storage_reduction_vs_shuffled_native_zstd":1-best["zstd_bytes"]/len(native_shuffled_z),
       "decode_relative_l2":decode_error,"activation_relative_l2":activation_error,
       "byte_shuffle_bit_exact":shuffle_exact,
+      "escaped_zero_misses":int(np.count_nonzero((residual.view(np.uint16)==0x8000))),
       "all_candidate_top12":[{k:v for k,v in c.items() if k not in ("packed",)} for c in candidates[:12]],
       "runtime_seconds":time.time()-t0,
       "pass":bool(decode_error<=ERROR_LIMIT and activation_error<=ERROR_LIMIT and best["zstd_bytes"]<len(native_z) and shuffle_exact),
