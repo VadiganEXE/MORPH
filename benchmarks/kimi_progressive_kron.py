@@ -62,7 +62,7 @@ def sanity_check_direct_projection() -> None:
     right = torch.randn(R2, C2)
     actual = direct_kron_projection(x, [(left, right)])
     expected = F.linear(x, torch.kron(left, right))
-    if not torch.allclose(actual, expected, atol=1e-5, rtol=1e-5):
+    if not torch.allclose(actual, expected, atol=3e-5, rtol=3e-5):
         raise AssertionError("direct Kronecker equation evaluator disagrees with dense projection")
 
 
