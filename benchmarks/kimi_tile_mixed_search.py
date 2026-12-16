@@ -266,6 +266,29 @@ def fit_poly(weight: torch.Tensor, degree: int) -> tuple[torch.Tensor, int]:
     return estimate, stored_coeff.numel() * 2
 
 
+def fit_piecewise_polynomial(
+    weight: torch.Tensor, grid: int, degree: int
+) -> tuple[torch.Tensor, int]:
+    n = weight.shape[0]
+    if n % grid:
+        raise ValueError("tile size must be divisible by piecewise grid")
+    block_size = n // grid
+    features = poly_features(block_size, degree)
+    approximation = torch.zeros_like(weight)
+    parameter_count = 0
+    for block_row in range(grid):
+        for block_col in range(grid):
+            row_start = block_row * block_size
+            col_start = block_col * block_size
+            block = weight[row_start:row_start + block_size, col_start:col_start + block_size]
+            coeff = torch.linalg.lstsq(features, block.reshape(-1, 1)).solution.to(torch.float16)
+            approximation[row_start:row_start + block_size, col_start:col_start + block_size] = (
+                features @ coeff.float()
+            ).reshape(block_size, block_size)
+            parameter_count += coeff.numel()
+    return approximation, parameter_count * 2
+
+
 def fit_additive(weight: torch.Tensor) -> tuple[torch.Tensor, int]:
     mean = weight.mean().to(torch.float16).float()
     row = (weight.mean(dim=1) - mean).to(torch.float16).float()
@@ -439,6 +462,11 @@ def candidates(weight: torch.Tensor) -> list[tuple[str, torch.Tensor, int]]:
     found.append(("row_column_additive", *fit_additive(weight)))
     for degree in (1, 2, 3, 4, 5):
         found.append((f"coordinate_polynomial_degree_{degree}", *fit_poly(weight, degree)))
+    for grid, degree in ((2, 1), (4, 1), (8, 1), (2, 2), (4, 2)):
+        found.append((
+            f"piecewise_polynomial_grid_{grid}_degree_{degree}",
+            *fit_piecewise_polynomial(weight, grid, degree),
+        ))
     for clusters in (4, 8, 16):
         found.append((f"row_clusters_{clusters}", *fit_vector_clusters(weight, clusters, "row")))
         found.append((f"column_clusters_{clusters}", *fit_vector_clusters(weight, clusters, "column")))
@@ -589,7 +617,7 @@ def main() -> None:
         "sparse_residual_keep_fractions": [0.125, 0.25, 0.50, 0.75],
         "residual_scale_formats_tested": list(SCALE_FORMATS),
         "residual_code_stream": "bit-packed codes; zlib level 9 used only when smaller than raw packed bytes; native MXFP4 E2M1 also tested",
-        "method_families": ["low_rank_svd", "polynomially_encoded_svd_factors", "row_column_separable", "coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting", "greedy_mixed_residual_sequence"],
+        "method_families": ["low_rank_svd", "polynomially_encoded_svd_factors", "row_column_separable", "coordinate_polynomial", "piecewise_coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting", "greedy_mixed_residual_sequence"],
         "selection_rule": "smallest actual encoded representation satisfying both <=5% relative weight error and <=5% relative activation output error",
         "activation_test": f"{BATCH} seeded Gaussian input vectors per tile; preliminary operator test, not a calibration corpus",
         "matrices": [],
