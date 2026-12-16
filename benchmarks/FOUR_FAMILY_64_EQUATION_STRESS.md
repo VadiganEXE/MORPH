@@ -1,1 +1,0 @@
-CI trigger for 64-equation four-family polynomial stress tests.

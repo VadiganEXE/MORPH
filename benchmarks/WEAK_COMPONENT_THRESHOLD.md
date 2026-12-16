@@ -1,1 +1,0 @@
-CI trigger for low-amplitude equation component threshold validation.

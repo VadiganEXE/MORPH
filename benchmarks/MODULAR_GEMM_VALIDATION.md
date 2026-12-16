@@ -1,1 +1,0 @@
-CI trigger for degree-zero modular GEMM evaluator.

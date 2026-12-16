@@ -1,1 +1,0 @@
-CI trigger for direct equation evaluator versus dense matmul latency measurements.

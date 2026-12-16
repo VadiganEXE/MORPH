@@ -1,1 +1,0 @@
-CI trigger for 64-equation four-family 1024/2048 scaling benchmark.
