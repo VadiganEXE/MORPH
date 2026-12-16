@@ -53,6 +53,23 @@ def polynomial_approximation(
     return approximation, coefficients.numel() * 2
 
 
+def estimate_base_macs(method: str, n: int) -> int:
+    if method == "zero_base":
+        return 0
+    if method.startswith("coordinate_polynomial_degree_"):
+        degree = int(method.rsplit("_", 1)[1])
+        terms = (degree + 1) * (degree + 2) // 2
+        # Compute input moments and combine them across output coordinates.
+        return 2 * terms * n
+    if method.startswith("svd"):
+        parts = method.split("_")
+        rank = int(parts[0][3:])
+        degree = int(parts[-1])
+        # Generate both factor vectors from polynomial coefficients, then apply rank-r factors.
+        return 2 * rank * n * (degree + 3)
+    return 0
+
+
 def evaluate_tile(
     tile: torch.Tensor,
     x: torch.Tensor,
@@ -93,6 +110,11 @@ def evaluate_tile(
             "ratio_vs_native_mxfp4": native_bytes / encoded_bytes,
             "relative_weight_error": weight_error,
             "relative_activation_output_error": output_error,
+            "estimated_base_macs": estimate_base_macs(name, tile.shape[0]),
+            "estimated_total_macs_including_dense_residual": tile.numel() + estimate_base_macs(name, tile.shape[0]),
+            "estimated_compute_ratio_vs_dense": (
+                tile.numel() + estimate_base_macs(name, tile.shape[0])
+            ) / tile.numel(),
             "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and output_error <= ERROR_LIMIT,
             "residual_layout": layout,
         })
@@ -162,6 +184,9 @@ def main() -> None:
                 "mean_activation_output_error": sum(x["relative_activation_output_error"] for x in chosen) / len(chosen),
                 "max_weight_error": max(x["relative_weight_error"] for x in chosen),
                 "max_activation_output_error": max(x["relative_activation_output_error"] for x in chosen),
+                "mean_estimated_compute_ratio_vs_dense": sum(
+                    x["estimated_compute_ratio_vs_dense"] for x in chosen
+                ) / len(chosen),
                 "selected_methods": method_counts,
                 "tile_results": chosen,
             }
@@ -187,6 +212,9 @@ def main() -> None:
         "overall_storage_ratio_vs_native_mxfp4": total_native / total_encoded,
         "mean_weight_error": sum(tile["relative_weight_error"] for tile in all_tiles) / len(all_tiles),
         "mean_activation_output_error": sum(tile["relative_activation_output_error"] for tile in all_tiles) / len(all_tiles),
+        "mean_estimated_compute_ratio_vs_dense": sum(
+            tile["estimated_compute_ratio_vs_dense"] for tile in all_tiles
+        ) / len(all_tiles),
         "selected_methods": dict(Counter(tile["method"] for tile in all_tiles)),
     }
     Path("kimi_full_matrix_tile_results.json").write_text(json.dumps(result, indent=2))
@@ -203,6 +231,7 @@ def main() -> None:
         f"| Storage ratio vs native MXFP4 | {total_native / total_encoded:.4f}× |",
         f"| Mean relative weight error | {result['summary']['mean_weight_error']:.3%} |",
         f"| Mean activation-output error | {result['summary']['mean_activation_output_error']:.3%} |",
+        f"| Estimated MAC ratio vs dense GEMM | {result['summary']['mean_estimated_compute_ratio_vs_dense']:.4f}× |",
         "",
         "| Matrix | Tiles | Meeting error | Size ratio | Mean weight error | Mean output error |",
         "|---|---:|---:|---:|---:|---:|",
