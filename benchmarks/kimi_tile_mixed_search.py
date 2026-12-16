@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import zlib
 from pathlib import Path
 
 import torch
@@ -27,6 +28,7 @@ from kimi_real_weights import BUNDLE, LAYERS_AND_PROJECTIONS, REPO, decode_mxfp4
 TILE = 64
 ERROR_LIMIT = 0.05
 RESIDUAL_BITS = (0, 2, 3, 4, 8)
+SCALE_FORMATS = ("fp16", "e8m0")
 SVD_RANKS = (2, 4, 8, 12, 16)
 CLUSTERS = (8, 16, 32)
 BATCH = 128
@@ -37,24 +39,65 @@ def packed_bytes(count: int, bits: int) -> int:
     return (count * bits + 7) // 8
 
 
-def quantize_residual(residual: torch.Tensor, bits: int) -> tuple[torch.Tensor, int, dict]:
+def pack_signed_codes(q: torch.Tensor, bits: int, qmax: int) -> bytes:
+    codes = (q.reshape(-1).to(torch.int64) + qmax)
+    positions = torch.arange(codes.numel(), dtype=torch.int64) * bits
+    byte_indices = torch.div(positions, 8, rounding_mode="floor")
+    offsets = positions.remainder(8)
+    packed = torch.zeros(packed_bytes(codes.numel(), bits), dtype=torch.int64)
+    packed.scatter_add_(0, byte_indices, (codes << offsets) & 255)
+    crossing = offsets + bits > 8
+    if bool(crossing.any()):
+        packed.scatter_add_(
+            0,
+            byte_indices[crossing] + 1,
+            codes[crossing] >> (8 - offsets[crossing]),
+        )
+    return bytes(packed.to(torch.uint8).tolist())
+
+
+def quantize_residual(
+    residual: torch.Tensor, bits: int, scale_format: str
+) -> tuple[torch.Tensor, int, dict]:
     if bits == 0:
-        return torch.zeros_like(residual), 0, {"scale_groups": 0, "code_bytes": 0, "scale_bytes": 0}
+        return torch.zeros_like(residual), 0, {
+            "scale_groups": 0, "code_bytes": 0, "scale_bytes": 0,
+            "scale_format": "none", "entropy_coded": False,
+        }
     qmax = (1 << (bits - 1)) - 1
     flat = residual.float().reshape(-1)
     groups = flat.reshape(-1, 32)
-    scales = groups.abs().amax(dim=1) / max(qmax, 1)
-    scales = torch.where(scales > 0, scales, torch.ones_like(scales))
-    stored_scales = scales.to(torch.float16)
-    effective_scales = stored_scales.float()
+    required_scales = groups.abs().amax(dim=1) / max(qmax, 1)
+    if scale_format == "fp16":
+        stored_scales = required_scales.to(torch.float16)
+        effective_scales = stored_scales.float()
+        scale_bytes = stored_scales.numel() * 2
+    elif scale_format == "e8m0":
+        exponent = torch.where(
+            required_scales > 0,
+            torch.ceil(torch.log2(required_scales.clamp_min(1e-30))),
+            torch.zeros_like(required_scales),
+        ).clamp(-126, 127)
+        exponent_codes = (exponent.to(torch.int16) + 127).to(torch.uint8)
+        effective_scales = torch.pow(2.0, exponent)
+        stored_scales = exponent_codes
+        scale_bytes = stored_scales.numel()
+    else:
+        raise ValueError(f"unsupported residual scale format: {scale_format}")
+    effective_scales = torch.where(effective_scales > 0, effective_scales, torch.ones_like(effective_scales))
     q = torch.round(groups / effective_scales[:, None]).clamp(-qmax, qmax)
     reconstructed = (q * effective_scales[:, None]).reshape_as(residual)
-    code_bytes = packed_bytes(flat.numel(), bits)
-    scale_bytes = stored_scales.numel() * 2
+    raw_codes = pack_signed_codes(q, bits, qmax)
+    compressed_codes = zlib.compress(raw_codes, level=9)
+    entropy_coded = len(compressed_codes) < len(raw_codes)
+    code_bytes = len(compressed_codes) if entropy_coded else len(raw_codes)
     return reconstructed, code_bytes + scale_bytes, {
         "scale_groups": stored_scales.numel(),
         "code_bytes": code_bytes,
+        "raw_code_bytes": len(raw_codes),
         "scale_bytes": scale_bytes,
+        "scale_format": scale_format,
+        "entropy_coded": entropy_coded,
     }
 
 
@@ -215,7 +258,8 @@ def evaluate_tile(weight: torch.Tensor, x: torch.Tensor) -> dict:
     for name, base, base_bytes in candidates(weight):
         residual = weight - base
         for bits in RESIDUAL_BITS:
-            residual_hat, residual_bytes, residual_layout = quantize_residual(residual, bits)
+          for scale_format in (SCALE_FORMATS if bits else ("none",)):
+            residual_hat, residual_bytes, residual_layout = quantize_residual(residual, bits, scale_format)
             reconstructed = base + residual_hat
             weight_error = float((reconstructed - weight).norm()) / norm
             activation_error = output_relative_error(x, weight, reconstructed)
@@ -223,6 +267,7 @@ def evaluate_tile(weight: torch.Tensor, x: torch.Tensor) -> dict:
             evaluated.append({
                 "method": name,
                 "residual_bits": bits,
+                "scale_format": scale_format,
                 "base_bytes": base_bytes,
                 "residual_bytes": residual_bytes,
                 "residual_layout": residual_layout,
@@ -259,6 +304,8 @@ def main() -> None:
         "tile_sampling": "16 evenly distributed tiles per matrix (4x4 grid); this is a search sample, not full-matrix coverage",
         "error_limit": ERROR_LIMIT,
         "residual_bits_tested": list(RESIDUAL_BITS),
+        "residual_scale_formats_tested": list(SCALE_FORMATS),
+        "residual_code_stream": "bit-packed signed codes; zlib level 9 used only when smaller than raw packed bytes",
         "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting"],
         "selection_rule": "smallest actual encoded representation satisfying both <=5% relative weight error and <=5% relative activation output error",
         "activation_test": f"{BATCH} seeded Gaussian input vectors per tile; preliminary operator test, not a calibration corpus",
@@ -326,6 +373,13 @@ def main() -> None:
             str(bits): sum(x["residual_bits"] == bits for x in chosen)
             for bits in RESIDUAL_BITS
         },
+        "selected_scale_formats": {
+            fmt: sum(x["scale_format"] == fmt for x in chosen)
+            for fmt in ("none", *SCALE_FORMATS)
+        },
+        "entropy_coded_residual_tiles": sum(
+            x["residual_layout"]["entropy_coded"] for x in chosen
+        ),
     }
     Path("kimi_tile_mixed_search_results.json").write_text(json.dumps(result, indent=2))
     lines = [
@@ -353,6 +407,9 @@ def main() -> None:
     lines.extend(["", "## Selected residual precision", "", "| Bits | Tile count |", "|---:|---:|"])
     for bits, count in result["summary"]["selected_residual_bits"].items():
         lines.append(f"| {bits} | {count} |")
+    lines.extend(["", "## Selected scale format", "", "| Format | Tile count |", "|---|---:|"])
+    for fmt, count in result["summary"]["selected_scale_formats"].items():
+        lines.append(f"| {fmt} | {count} |")
     lines.extend(["", "Detailed per-tile candidates and error metrics are in the JSON artifact.", ""])
     Path("kimi_tile_mixed_search_results.md").write_text("\n".join(lines))
     print(json.dumps(result["summary"], indent=2))
