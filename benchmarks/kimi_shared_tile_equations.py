@@ -176,17 +176,63 @@ def decode_signed_residual(payload: bytes, shape: tuple[int, int], bits: int) ->
     count = math.prod(shape)
     packed_size = (count * bits + 7) // 8
     scale_count = count // 32
-    if len(payload) != packed_size + scale_count:
-        raise ValueError("invalid signed residual payload length")
-    codes = unpack_unsigned_codes(payload[:packed_size], count, bits)
-    exponent = torch.tensor(list(payload[packed_size:]), dtype=torch.int16) - 127
+    base_size = packed_size + scale_count
+    correction_count = 0
+    if len(payload) == base_size:
+        base_payload = payload
+        correction_offset = base_size
+    else:
+        if len(payload) < 2 + base_size:
+            raise ValueError("invalid signed residual payload length")
+        correction_count = struct.unpack_from("<H", payload, 0)[0]
+        expected = 2 + base_size + correction_count * 4
+        if len(payload) != expected:
+            raise ValueError("invalid sparse-correction residual payload length")
+        base_payload = payload[2:2 + base_size]
+        correction_offset = 2 + base_size
+    codes = unpack_unsigned_codes(base_payload[:packed_size], count, bits)
+    exponent = torch.tensor(list(base_payload[packed_size:]), dtype=torch.int16) - 127
     scales = torch.pow(2.0, exponent.float()).repeat_interleave(32)
     if bits == 1:
         values = torch.where(codes == 1, 1.0, -1.0)
     else:
         qmax = (1 << (bits - 1)) - 1
         values = (codes - qmax).float()
-    return (values * scales).reshape(shape)
+    reconstructed = (values * scales).reshape(-1)
+    if correction_count:
+        index_bytes = correction_count * 2
+        indices = torch.frombuffer(
+            bytearray(payload[correction_offset:correction_offset + index_bytes]),
+            dtype=torch.uint16,
+        ).clone().long()
+        corrections = torch.frombuffer(
+            bytearray(payload[correction_offset + index_bytes:]), dtype=torch.float16
+        ).clone().float()
+        if bool((indices >= count).any()):
+            raise ValueError("sparse residual correction index out of range")
+        reconstructed.index_add_(0, indices, corrections)
+    return reconstructed.reshape(shape)
+
+
+def quantize_signed_residual_with_corrections(
+    residual: torch.Tensor, bits: int, correction_fraction: float
+) -> tuple[torch.Tensor, bytes]:
+    if not 0.0 < correction_fraction < 1.0:
+        raise ValueError("correction_fraction must be between zero and one")
+    base_hat, base_payload = quantize_signed_residual(residual, bits)
+    flat_error = residual.float().reshape(-1) - base_hat.reshape(-1)
+    correction_count = max(1, int(math.ceil(flat_error.numel() * correction_fraction)))
+    indices = torch.topk(flat_error.abs(), correction_count, sorted=False).indices
+    corrections = flat_error.index_select(0, indices).to(torch.float16)
+    restored = base_hat.reshape(-1).clone()
+    restored.index_add_(0, indices, corrections.float())
+    payload = (
+        struct.pack("<H", correction_count)
+        + base_payload
+        + indices.to(torch.uint16).cpu().contiguous().view(torch.uint8).numpy().tobytes()
+        + corrections.cpu().contiguous().view(torch.uint8).numpy().tobytes()
+    )
+    return restored.reshape_as(residual), payload
 
 
 def decode_e2m1(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
@@ -220,6 +266,12 @@ def validate_residual_codecs() -> None:
         decoded = decode_signed_residual(payload, (TILE, TILE), bits)
         if not torch.equal(reconstructed, decoded):
             raise AssertionError(f"{bits}-bit residual codec round-trip failed")
+        corrected, corrected_payload = quantize_signed_residual_with_corrections(
+            sample, bits, 0.02
+        )
+        corrected_decoded = decode_signed_residual(corrected_payload, (TILE, TILE), bits)
+        if not torch.equal(corrected, corrected_decoded):
+            raise AssertionError(f"{bits}-bit sparse-correction codec round-trip failed")
     reconstructed, payload, _ = quantize_e2m1(sample)
     if not torch.equal(reconstructed, decode_e2m1(payload, (TILE, TILE))):
         raise AssertionError("E2M1 residual codec round-trip failed")
@@ -408,10 +460,24 @@ def main() -> None:
                 residual_options = []
                 e2m1_hat, e2m1_payload, _ = quantize_e2m1(residual)
                 residual_options.append((b"E" + e2m1_payload, e2m1_hat, "e2m1"))
+                correction_fractions = {
+                    1: (0.02, 0.04, 0.08),
+                    2: (0.01, 0.025, 0.05),
+                    3: (0.005, 0.01, 0.02),
+                }
                 for bits in (1, 2, 3):
                     signed_hat, signed_payload = quantize_signed_residual(residual, bits)
                     tagged = b"Q" + bytes([bits]) + signed_payload
                     residual_options.append((tagged, signed_hat, f"signed_{bits}bit"))
+                    for fraction in correction_fractions[bits]:
+                        corrected_hat, corrected_payload = quantize_signed_residual_with_corrections(
+                            residual, bits, fraction
+                        )
+                        tagged = b"Q" + bytes([bits]) + corrected_payload
+                        residual_options.append((
+                            tagged, corrected_hat,
+                            f"signed_{bits}bit_plus_{fraction:.3f}_sparse_corrections",
+                        ))
                 for tagged_payload, residual_hat, quantizer_name in residual_options:
                     reconstructed = base + residual_hat
                     werr = relative_error(reconstructed, tile)
