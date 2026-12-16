@@ -46,6 +46,9 @@ def test_svd_equation_sparse_pipeline_preserves_sparse_outliers():
     assert report.equations
     assert report.correction_indices.numel() >= 3
     assert report.relative_error <= 0.0101
+    decoded = report.decode()
+    assert torch.equal(decoded, report.reconstruction)
+    assert torch.linalg.vector_norm(decoded.float() - weight) / torch.linalg.vector_norm(weight) <= 0.0101
     # The exact sparse corrections must repair the deliberately injected
     # positions, rather than letting the equation's predictions leak there.
     assert abs(float(report.reconstruction[2, 7] - weight[2, 7])) < 0.01
