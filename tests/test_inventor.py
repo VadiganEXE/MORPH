@@ -12,11 +12,11 @@ def test_invents_unseen_sinusoidal_equation_and_reduces_residual():
     weight = (0.8 * torch.sin(2.2 * x + 1.1 * y + 0.35)).float()
     report = invent_equations(
         weight, max_equations=2, population_size=28, generations=3,
-        optimization_steps=65, min_validation_r2=0.02, seed=7,
+        optimization_steps=120, min_validation_r2=0.02, seed=7,
     )
     assert report.candidate_count > 0
     assert report.equations
-    assert report.validation_error < 0.25
+    assert report.validation_error < 0.10
     assert report.residual_bytes == weight.numel() * weight.element_size()
 
 
