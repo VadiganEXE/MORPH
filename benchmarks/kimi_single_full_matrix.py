@@ -194,7 +194,7 @@ def main():
             f"{r['ratio_vs_native_mxfp4']:.3f}× |"
         )
     Path("kimi_single_full_matrix_results.md").write_text("\n".join(lines) + "\n")
-    print(json.dumps({"shape": [m, n], "selected": selected, "valid_candidates": len(valid)}, flush=True))
+    print(json.dumps({"shape": [m, n], "selected": selected, "valid_candidates": len(valid)}), flush=True)
 
 
 if __name__ == "__main__":
