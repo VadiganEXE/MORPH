@@ -150,6 +150,7 @@ def main() -> None:
     positions = torch.tensor([(r, c) for r in range(tile_rows) for c in range(tile_cols)], dtype=torch.long)
     count = positions.shape[0]
     features = {d: poly_basis(TILE, d) for d in LOCAL_DEGREES}
+    pseudoinverses = {d: torch.linalg.pinv(features[d]) for d in LOCAL_DEGREES}
     tile_coeffs = torch.zeros((count, 15), dtype=torch.float32)
     tile_degrees: list[int] = []
     tile_residuals: list[bytes] = []
@@ -164,7 +165,7 @@ def main() -> None:
             candidates = []
             for degree in LOCAL_DEGREES:
                 design = features[degree]
-                coeff = torch.linalg.lstsq(design, tile.reshape(-1, 1).double()).solution[:, 0]
+                coeff = (pseudoinverses[degree] @ tile.reshape(-1, 1).double())[:, 0]
                 coeff16 = coeff.to(torch.float16)
                 base = (design @ coeff16.double()).reshape(TILE, TILE).float()
                 residual = tile - base
