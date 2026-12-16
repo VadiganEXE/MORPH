@@ -80,7 +80,14 @@ def main() -> None:
             "total_bytes": len(total_payload),
             "ratio_vs_native_raw": len(native) / len(total_payload),
             "ratio_vs_native_zlib": len(native_z) / len(total_payload),
-            "pass": weight_error <= 0.05 and activation_error <= 0.05,
+            # A zero-rank model is the original matrix stored entirely as a
+            # residual. It is an error-only baseline, never a compression pass.
+            "pass": (
+                rank > 0
+                and weight_error <= 0.05
+                and activation_error <= 0.05
+                and len(total_payload) < len(native_z)
+            ),
         }
         results.append(result)
         print(json.dumps({"stage": "rank_trial", **result}), flush=True)
@@ -96,7 +103,7 @@ def main() -> None:
         "ranks_tested": list(RANKS),
         "trials": results,
         "best_passing": best,
-        "pass": best is not None,
+        "pass": best is not None and best["rank"] > 0,
     }
     Path("kimi_global_separable_equations.json").write_text(json.dumps(summary, indent=2))
     Path("kimi_global_separable_equations.md").write_text(
