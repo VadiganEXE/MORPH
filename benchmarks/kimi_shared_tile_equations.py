@@ -200,7 +200,7 @@ def encode_coefficients(
         term_count = (local_degree + 1) * (local_degree + 2) // 2
         for term in range(term_count):
             target = coefficients[active, term].double()
-            fitted = torch.linalg.lstsq(basis, target[:, None]).solution[:, 0]
+            fitted = (torch.linalg.pinv(basis) @ target[:, None])[:, 0]
             fitted16 = fitted.to(torch.float16)
             shared = (basis @ fitted16.double()).float()
             delta16 = (target.float() - shared).to(torch.float16)
