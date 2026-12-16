@@ -663,6 +663,21 @@ def evaluate_tile(weight: torch.Tensor, x: torch.Tensor) -> dict:
                         "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and activation_error <= ERROR_LIMIT,
                     })
 
+    evaluated.append({
+        "method": "native_mxfp4_passthrough",
+        "residual_bits": 4,
+        "residual_format": "native_mxfp4",
+        "scale_format": "native",
+        "base_bytes": 0,
+        "residual_bytes": baseline_bytes,
+        "residual_layout": {"format": "native_mxfp4_passthrough"},
+        "encoded_bytes": baseline_bytes,
+        "native_mxfp4_bytes": baseline_bytes,
+        "ratio_vs_native_mxfp4": 1.0,
+        "relative_weight_error": 0.0,
+        "relative_activation_output_error": 0.0,
+        "meets_95pct_accuracy": True,
+    })
     valid = [item for item in evaluated if item["meets_95pct_accuracy"]]
     if valid:
         chosen = min(valid, key=lambda item: (item["encoded_bytes"], item["relative_activation_output_error"]))
