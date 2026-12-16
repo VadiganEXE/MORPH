@@ -89,6 +89,19 @@ def native_payload(packed: np.ndarray, scales: np.ndarray) -> bytes:
     return packed.tobytes(order="C") + scales.tobytes(order="C")
 
 
+def unpack_indices(data: bytes, count: int, bits: int) -> np.ndarray:
+    """Inverse of bitpack_indices; handles byte-crossing fixed-width codes."""
+    result = np.empty(count, dtype=np.uint32)
+    mask = (1 << bits) - 1
+    for i in range(count):
+        bitpos = i * bits
+        byte = bitpos >> 3
+        shift = bitpos & 7
+        word = int.from_bytes(data[byte:byte + 3], "little")
+        result[i] = (word >> shift) & mask
+    return result
+
+
 def relative_value_error(original_codes: np.ndarray, reconstructed_codes: np.ndarray,
                          scales: np.ndarray) -> float:
     original = FP4[original_codes.astype(np.int64)]
@@ -188,6 +201,20 @@ def run_shared_vq(packed_all: np.ndarray, scales_all: np.ndarray,
         payload = header + expert_ids_blob + struct.pack("<I", len(proto_blob)) + proto_blob
         payload += struct.pack("<I", len(index_blob)) + index_blob
         payload += struct.pack("<I", len(scale_blob)) + scale_blob
+        # Decode the actual serialized sections, not merely the pre-serialization
+        # arrays, and verify native symbol and scale reconstruction.
+        decoded_proto = unpack_nibbles(
+            np.frombuffer(proto_blob, dtype=np.uint8).reshape(len(proto_codes), 16)
+        )
+        decoded_labels = unpack_indices(index_blob, len(labels), bits)
+        decoded_scales = np.frombuffer(scale_blob, dtype=np.uint8).reshape(scales_all.shape)
+        decoded_codes = decoded_proto[decoded_labels].reshape(codes.shape)
+        decoder_exact = bool(
+            np.array_equal(decoded_codes, reconstructed)
+            and np.array_equal(decoded_scales, scales_all)
+        )
+        if not decoder_exact:
+            raise AssertionError("VQ serialized decoder failed native symbol/scale round trip")
         zlib_size = len(zlib.compress(payload, 9))
         zstd_size = len(ZC.compress(payload))
         row = {
@@ -206,7 +233,7 @@ def run_shared_vq(packed_all: np.ndarray, scales_all: np.ndarray,
             "relative_value_error_per_expert": per_expert_errors,
             "ratio_vs_sum_native_zlib": sum(len(zlib.compress(x, 9)) for x in native_per_expert) / zlib_size,
             "ratio_vs_sum_native_zstd": sum(len(ZC.compress(x)) for x in native_per_expert) / zstd_size,
-            "vq_decoder_roundtrip": bool(np.array_equal(proto_codes[labels].reshape(codes.shape), reconstructed) and np.array_equal(scales_all, scales_all.copy())),
+            "vq_decoder_exact_match": decoder_exact,
             "native_symbol_exact_match": bool(np.array_equal(reconstructed, codes)),
         }
         rows.append(row)
@@ -236,6 +263,34 @@ def run_base_delta(packed_all: np.ndarray, scales_all: np.ndarray,
     payload = header + expert_ids_blob + struct.pack("<I", len(base_blob)) + base_blob
     payload += struct.pack("<I", len(delta_code_blob)) + delta_code_blob
     payload += struct.pack("<I", len(delta_scale_blob)) + delta_scale_blob
+    # Round-trip from the actual serialized base and delta sections.
+    packed_nbytes = TILE * (TILE // 2)
+    base_codes_decoded = unpack_nibbles(
+        np.frombuffer(base_blob[:packed_nbytes], dtype=np.uint8).reshape(TILE, TILE // 2)
+    )
+    base_scales_decoded = np.frombuffer(
+        base_blob[packed_nbytes:], dtype=np.uint8
+    ).reshape(TILE, TILE // 32)
+    delta_codes_decoded = unpack_nibbles(
+        np.frombuffer(delta_code_blob, dtype=np.uint8).reshape(len(EXPERTS) - 1, TILE, TILE // 2)
+    )
+    delta_scales_decoded = np.frombuffer(
+        delta_scale_blob, dtype=np.uint8
+    ).reshape(len(EXPERTS) - 1, TILE, TILE // 32)
+    all_codes_decoded = np.concatenate((
+        base_codes_decoded[None],
+        ((base_codes_decoded[None].astype(np.uint16) + delta_codes_decoded.astype(np.uint16)) & 0x0F).astype(np.uint8),
+    ), axis=0)
+    all_scales_decoded = np.concatenate((
+        base_scales_decoded[None],
+        ((base_scales_decoded[None].astype(np.uint16) + delta_scales_decoded.astype(np.uint16)) & 0xFF).astype(np.uint8),
+    ), axis=0)
+    serialized_exact = bool(
+        np.array_equal(all_codes_decoded, codes)
+        and np.array_equal(all_scales_decoded, scales_all)
+    )
+    if not serialized_exact:
+        raise AssertionError("base-delta serialized decoder failed exact native round trip")
     zlib_size = len(zlib.compress(payload, 9))
     zstd_size = len(ZC.compress(payload))
     native_zlib = sum(len(zlib.compress(x, 9)) for x in native_per_expert)
@@ -253,7 +308,7 @@ def run_base_delta(packed_all: np.ndarray, scales_all: np.ndarray,
         "native_sum_zstd_bytes": native_zstd,
         "ratio_vs_sum_native_zlib": native_zlib / zlib_size,
         "ratio_vs_sum_native_zstd": native_zstd / zstd_size,
-        "decoder_exact_match": exact,
+        "decoder_exact_match": serialized_exact,
         "mean_changed_code_fraction": float(np.mean(deltas_codes != 0)),
         "mean_changed_scale_fraction": float(np.mean(deltas_scales != 0)),
         "code_delta_entropy_bits_per_symbol": float(entropy(deltas_codes.reshape(-1))),
