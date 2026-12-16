@@ -74,7 +74,7 @@ def choose_starts(x, steps, phases=128):
 def equation_bank(x, steps):
     starts=choose_starts(x,steps)
     lo,hi=float(np.min(x)),float(np.max(x))
-    maxk=np.ceil((hi-starts)/steps).astype(np.int64)
+    maxk=np.floor((hi-starts)/steps).astype(np.int64)
     return starts,steps.copy(),maxk,lo,hi
 
 def values_for_bank(starts,steps,maxk,x):
