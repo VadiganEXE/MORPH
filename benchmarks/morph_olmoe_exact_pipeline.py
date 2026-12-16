@@ -13,8 +13,8 @@ KEY = "model.layers.0.mlp.experts.0.gate_proj.weight"
 SEED = 20261216
 ERROR_LIMIT = 0.0095
 LEVEL = 15
-TILE_SIZES = (128, 256, 512, 1024)
-MODEL_K = (0, 1, 2, 4, 8, 16, 32)
+TILE_SIZES = (64, 128, 256, 512, 1024, 2048)
+MODEL_K = (0, 1, 2, 4, 8, 16, 32, 64, 128)
 
 def rel_l2(a, b):
     a = np.asarray(a, dtype=np.float64)
@@ -108,8 +108,55 @@ def equation_from_model(tile_shape, model):
             out += 2.0 * (real * np.cos(phase) - imag * np.sin(phase))
     return out.astype(np.float32)
 
+def synthetic_validation():
+    """Stress the same FFT equation + FP16 delta + shuffled-Zstd format on known structure."""
+    rng = np.random.default_rng(SEED)
+    h, w = 256, 256
+    r = np.arange(h, dtype=np.float64)[:, None]
+    col = np.arange(w, dtype=np.float64)[None, :]
+    clean = np.zeros((h, w), dtype=np.float64)
+    components = [(3, 7, .42, .2), (11, 2, .24, 1.1), (17, 19, .16, 2.4),
+                  (29, 13, .11, .7), (41, 37, .08, 1.9), (53, 61, .05, 2.8),
+                  (71, 23, .035, .4), (89, 97, .025, 1.7),
+                  (101, 43, .018, 2.1), (7, 111, .014, .9),
+                  (127, 83, .010, 2.6), (37, 131, .008, 1.3)]
+    for kr, kc, amp, phase in components:
+        clean += amp * np.cos(2*np.pi*kr*r/h + 2*np.pi*kc*col/w + phase)
+    base = clean.astype(np.float16)
+    count = base.size
+    native = safetensors_blob("W", base.shape, {"format":"native"}, base.tobytes())
+    shuffled = safetensors_blob("W", base.shape, {"format":"shuffled"}, shuffle_fp16(base))
+    baseline = len(zstd_bytes(shuffled))
+    reports = []
+    for noise_ratio in (0.001, 0.005, 0.01, 0.02, 0.05):
+        signal_rms = float(np.sqrt(np.mean(clean**2)))
+        sample = (clean + rng.standard_normal((h,w))*signal_rms*noise_ratio).astype(np.float16)
+        models = discover_models(sample)
+        model = models[16]
+        equation = equation_from_model(sample.shape, model)
+        diff = np.abs(sample.astype(np.float32)-equation)
+        delta = (sample.astype(np.float32)-equation).astype(np.float16)
+        qerr = equation + delta.astype(np.float32)-sample.astype(np.float32)
+        tol = tolerance_for(diff, qerr, float(np.linalg.norm(sample.astype(np.float64))))
+        hit = diff <= tol
+        residual = delta.copy()
+        residual[hit] = np.float16(0)
+        residual[(~hit) & (residual == 0)] = np.float16(-0.0)
+        metadata = {"version":2,"shape":[h,w],"equation_basis":"fft2d","terms":model,
+                    "tolerance":tol,"residual_mode":"fp16_delta"}
+        packed = zstd_bytes(safetensors_blob("W",sample.shape,metadata,shuffle_fp16(residual)))
+        reconstructed = equation + residual.astype(np.float32)
+        error = rel_l2(reconstructed,sample.astype(np.float32))
+        reports.append({"noise_rms_fraction":noise_ratio,"terms":len(model),
+                        "hit_rate":float(hit.mean()),"relative_l2":error,
+                        "baseline_bytes":baseline,"morph_bytes":len(packed),
+                        "reduction":1-len(packed)/baseline})
+    return reports
+
 def main():
     started = time.time()
+    synthetic = synthetic_validation()
+    print(json.dumps({"stage":"synthetic_validation","results":synthetic}), flush=True)
     path = hf_hub_download(repo_id=REPO, filename=SHARD, repo_type="model")
     with safe_open(path, framework="np") as f:
         source = f.get_tensor(KEY)
@@ -233,7 +280,7 @@ def main():
         "error_limit_relative_l2":ERROR_LIMIT,"zstd_level":LEVEL,
         "baseline":{"native_safetensors_bytes":len(native),"native_zstd_bytes":len(native_z),
                     "byte_shuffled_native_zstd_bytes":len(shuffled_z)},
-        "candidates":results,"best":best,"valid_candidates":len(valid),
+        "candidates":results,"best":best,"valid_candidates":len(valid),"synthetic_validation":synthetic,
         "storage_reduction_vs_native_zstd":best["storage_reduction_vs_native_zstd"],
         "storage_reduction_vs_shuffled_native_zstd":best["storage_reduction_vs_shuffled_native_zstd"],
         "runtime_seconds":time.time()-started,
