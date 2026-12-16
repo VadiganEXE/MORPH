@@ -73,6 +73,24 @@ def estimate_base_macs(method: str, n: int) -> int:
     return 0
 
 
+def residual_sequence_candidates(
+    tile: torch.Tensor,
+) -> list[tuple[str, torch.Tensor, int]]:
+    first, first_bytes = polynomial_approximation(
+        tile, 1, prepare_polynomial_bases()
+    )
+    residual = tile - first
+    proposals = []
+    for fraction in (0.01, 0.02, 0.05, 0.10):
+        second, second_bytes = fit_dct_sparse(residual, fraction)
+        proposals.append((
+            f"polynomial_degree_1_then_dct_{fraction:.2f}",
+            first + second,
+            first_bytes + second_bytes,
+        ))
+    return proposals
+
+
 def evaluate_tile(
     tile: torch.Tensor,
     x: torch.Tensor,
@@ -80,6 +98,7 @@ def evaluate_tile(
 ) -> dict:
     norm = float(tile.norm().clamp_min(1e-12))
     candidates = [("zero_base", torch.zeros_like(tile), 0)]
+    candidates.extend(residual_sequence_candidates(tile))
     for degree in DEGREES:
         base, base_bytes = polynomial_approximation(tile, degree, prepared)
         candidates.append((f"coordinate_polynomial_degree_{degree}", base, base_bytes))
@@ -154,7 +173,7 @@ def main() -> None:
         "bundle": BUNDLE,
         "tile_size": TILE,
         "coverage": "every tile in each full source matrix; no tile sampling",
-        "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "coordinate_polynomial_degree_4", "coordinate_polynomial_degree_5", "svd2_polynomial_factors_degree_2", "svd2_polynomial_factors_degree_3", "svd2_polynomial_factors_degree_4", "svd4_polynomial_factors_degree_2", "row_column_additive", "piecewise_polynomial_grid_2_degree_1", "piecewise_polynomial_grid_2_degree_2", "dct_sparse_0.01", "dct_sparse_0.02", "dct_sparse_0.05", "dct_sparse_0.10"],
+        "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "coordinate_polynomial_degree_4", "coordinate_polynomial_degree_5", "svd2_polynomial_factors_degree_2", "svd2_polynomial_factors_degree_3", "svd2_polynomial_factors_degree_4", "svd4_polynomial_factors_degree_2", "row_column_additive", "piecewise_polynomial_grid_2_degree_1", "piecewise_polynomial_grid_2_degree_2", "dct_sparse_0.01", "dct_sparse_0.02", "dct_sparse_0.05", "dct_sparse_0.10", "polynomial_degree_1_then_dct_0.01", "polynomial_degree_1_then_dct_0.02", "polynomial_degree_1_then_dct_0.05", "polynomial_degree_1_then_dct_0.10"],
         "residual_format": "E2M1 4-bit codes + E8M0 group-of-32 scales; zlib level 9 only when smaller",
         "error_limit": ERROR_LIMIT,
         "activation_test": f"{BATCH} seeded Gaussian vectors per tile; synthetic activation distribution, not model-captured activations",
