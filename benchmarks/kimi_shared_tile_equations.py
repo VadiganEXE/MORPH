@@ -407,14 +407,18 @@ def validate_residual_codecs() -> None:
             raise AssertionError(f"{bits}-bit residual codec round-trip failed")
         indices = torch.randperm(TILE*TILE, generator=generator)[:73]
         corrections = torch.randn((73,), generator=generator).to(torch.float16)
+        sorted_order = torch.argsort(indices)
+        sorted_indices = indices[sorted_order]
+        sorted_corrections = corrections[sorted_order]
+        index_payload = pack_delta_indices(sorted_indices)
         sparse_payload = (
-            bytes([bits]) + struct.pack("<H", 73) + payload
-            + pack_indices12(indices)
-            + corrections.contiguous().view(torch.uint8).numpy().tobytes()
+            bytes([bits]) + struct.pack("<HH", 73, len(index_payload)) + payload
+            + index_payload
+            + sorted_corrections.contiguous().view(torch.uint8).numpy().tobytes()
         )
         sparse_decoded = decode_sparse_residual(sparse_payload, (TILE, TILE))
         expected = decoded.reshape(-1).clone()
-        expected[indices] += corrections.float()
+        expected[sorted_indices] += sorted_corrections.float()
         if not torch.equal(sparse_decoded.reshape(-1), expected):
             raise AssertionError(f"{bits}-bit sparse correction codec round-trip failed")
         corrected, corrected_payload = quantize_signed_residual_with_corrections(
@@ -631,7 +635,7 @@ def main() -> None:
                     reconstructed = base + residual_hat
                     werr = relative_error(reconstructed, tile)
                     terms = coeff16.numel()
-                    encoded = len(tagged_payload) + terms * 2 + 12
+                    encoded = len(zlib.compress(tagged_payload, level=1)) + terms * 2 + 12
                     if werr <= TILE_LIMIT:
                         candidates.append((
                             encoded, degree, coeff16, tagged_payload, residual_hat,
