@@ -1,0 +1,295 @@
+"""Tile-local mixed equation search with quantized residuals on real Kimi weights.
+
+For each 64x64 tile, evaluate independent candidates: low-rank SVD, additive
+row/column equations, polynomial coordinate surfaces, scalar value clusters,
+and sequential combinations. For each base, quantize the residual at 2/3/4/8
+bits (or omit it), then select the smallest representation meeting both
+relative Frobenius and activation-output error <= 5%.
+
+The benchmark uses real MXFP4-decoded Kimi expert weights. It reports bytes
+including equation parameters, packed residual codes, and FP16 residual scales.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+
+from huggingface_hub import hf_hub_download
+from safetensors import safe_open
+
+from kimi_real_weights import BUNDLE, LAYERS_AND_PROJECTIONS, REPO, decode_mxfp4
+
+
+TILE = 64
+ERROR_LIMIT = 0.05
+RESIDUAL_BITS = (0, 2, 3, 4, 8)
+SVD_RANKS = (2, 4, 8, 12, 16)
+CLUSTERS = (8, 16, 32)
+BATCH = 128
+SEED = 20261215
+
+
+def packed_bytes(count: int, bits: int) -> int:
+    return (count * bits + 7) // 8
+
+
+def quantize_residual(residual: torch.Tensor, bits: int) -> tuple[torch.Tensor, int, dict]:
+    if bits == 0:
+        return torch.zeros_like(residual), 0, {"scale_groups": 0, "code_bytes": 0, "scale_bytes": 0}
+    qmax = (1 << (bits - 1)) - 1
+    flat = residual.float().reshape(-1)
+    groups = flat.reshape(-1, 32)
+    scales = groups.abs().amax(dim=1) / max(qmax, 1)
+    scales = torch.where(scales > 0, scales, torch.ones_like(scales))
+    stored_scales = scales.to(torch.float16)
+    effective_scales = stored_scales.float()
+    q = torch.round(groups / effective_scales[:, None]).clamp(-qmax, qmax)
+    reconstructed = (q * effective_scales[:, None]).reshape_as(residual)
+    code_bytes = packed_bytes(flat.numel(), bits)
+    scale_bytes = stored_scales.numel() * 2
+    return reconstructed, code_bytes + scale_bytes, {
+        "scale_groups": stored_scales.numel(),
+        "code_bytes": code_bytes,
+        "scale_bytes": scale_bytes,
+    }
+
+
+def poly_features(n: int, degree: int) -> torch.Tensor:
+    axis = torch.linspace(-1.0, 1.0, n)
+    y, x = torch.meshgrid(axis, axis, indexing="ij")
+    terms = []
+    for total in range(degree + 1):
+        for py in range(total + 1):
+            px = total - py
+            terms.append((x ** px) * (y ** py))
+    return torch.stack([t.reshape(-1) for t in terms], dim=1)
+
+
+def fit_poly(weight: torch.Tensor, degree: int) -> tuple[torch.Tensor, int]:
+    features = poly_features(weight.shape[0], degree)
+    coeff = torch.linalg.lstsq(features, weight.reshape(-1, 1)).solution
+    estimate = (features @ coeff).reshape_as(weight)
+    return estimate, coeff.numel() * 2
+
+
+def fit_additive(weight: torch.Tensor) -> tuple[torch.Tensor, int]:
+    row = weight.mean(dim=1)
+    col = weight.mean(dim=0) - weight.mean()
+    estimate = row[:, None] + col[None, :] + weight.mean()
+    return estimate, (row.numel() + col.numel() + 1) * 2
+
+
+def fit_svd(weight: torch.Tensor, rank: int) -> tuple[torch.Tensor, int]:
+    u, s, vh = torch.linalg.svd(weight, full_matrices=False)
+    root = s[:rank].clamp_min(0).sqrt()
+    left = (u[:, :rank] * root[None, :]).to(torch.float16).float()
+    right = (root[:, None] * vh[:rank, :]).to(torch.float16).float()
+    estimate = left @ right
+    return estimate, rank * (weight.shape[0] + weight.shape[1]) * 2
+
+
+def fit_clusters(weight: torch.Tensor, clusters: int) -> tuple[torch.Tensor, int]:
+    values = weight.reshape(-1)
+    # Deterministic quantile initialization; Lloyd updates are small and bounded.
+    sorted_values = values.sort().values
+    positions = torch.linspace(0, values.numel() - 1, clusters).round().long()
+    centers = sorted_values[positions].clone()
+    for _ in range(16):
+        assignment = (values[:, None] - centers[None, :]).abs().argmin(dim=1)
+        sums = torch.zeros_like(centers)
+        counts = torch.zeros_like(centers)
+        sums.scatter_add_(0, assignment, values)
+        counts.scatter_add_(0, assignment, torch.ones_like(values))
+        updated = torch.where(counts > 0, sums / counts.clamp_min(1), centers)
+        if torch.equal(updated, centers):
+            break
+        centers = updated
+    assignment = (values[:, None] - centers[None, :]).abs().argmin(dim=1)
+    estimate = centers[assignment].reshape_as(weight)
+    label_bits = math.ceil(math.log2(clusters))
+    metadata = clusters * 2 + packed_bytes(values.numel(), label_bits)
+    return estimate, metadata
+
+
+def candidates(weight: torch.Tensor) -> list[tuple[str, torch.Tensor, int]]:
+    found: list[tuple[str, torch.Tensor, int]] = [("zero_base", torch.zeros_like(weight), 0)]
+    found.append(("row_column_additive", *fit_additive(weight)))
+    for degree in (1, 2, 3):
+        found.append((f"coordinate_polynomial_degree_{degree}", *fit_poly(weight, degree)))
+    for rank in SVD_RANKS:
+        found.append((f"svd_rank_{rank}", *fit_svd(weight, rank)))
+    for clusters in CLUSTERS:
+        found.append((f"value_clusters_{clusters}", *fit_clusters(weight, clusters)))
+
+    # Sequential residual fitting: polynomial first, then a low-rank correction;
+    # and low-rank first, then a polynomial correction. Every parameter is counted.
+    for degree, rank in ((2, 4), (2, 8), (3, 4)):
+        poly, poly_bytes = fit_poly(weight, degree)
+        correction, correction_bytes = fit_svd(weight - poly, rank)
+        found.append((f"poly{degree}_then_svd{rank}", poly + correction, poly_bytes + correction_bytes))
+    for rank, degree in ((4, 2), (8, 2), (4, 3)):
+        low_rank, low_rank_bytes = fit_svd(weight, rank)
+        correction, correction_bytes = fit_poly(weight - low_rank, degree)
+        found.append((f"svd{rank}_then_poly{degree}", low_rank + correction, low_rank_bytes + correction_bytes))
+    return found
+
+
+def output_relative_error(x: torch.Tensor, original: torch.Tensor, reconstructed: torch.Tensor) -> float:
+    reference = F.linear(x, original)
+    actual = F.linear(x, reconstructed)
+    return float((actual - reference).norm() / reference.norm().clamp_min(1e-12))
+
+
+def evaluate_tile(weight: torch.Tensor, x: torch.Tensor) -> dict:
+    norm = float(weight.norm().clamp_min(1e-12))
+    baseline_bytes = weight.numel() // 2 + weight.numel() // 32
+    evaluated = []
+    for name, base, base_bytes in candidates(weight):
+        residual = weight - base
+        for bits in RESIDUAL_BITS:
+            residual_hat, residual_bytes, residual_layout = quantize_residual(residual, bits)
+            reconstructed = base + residual_hat
+            weight_error = float((reconstructed - weight).norm()) / norm
+            activation_error = output_relative_error(x, weight, reconstructed)
+            encoded_bytes = 24 + base_bytes + residual_bytes
+            evaluated.append({
+                "method": name,
+                "residual_bits": bits,
+                "base_bytes": base_bytes,
+                "residual_bytes": residual_bytes,
+                "residual_layout": residual_layout,
+                "encoded_bytes": encoded_bytes,
+                "native_mxfp4_bytes": baseline_bytes,
+                "ratio_vs_native_mxfp4": baseline_bytes / encoded_bytes,
+                "relative_weight_error": weight_error,
+                "relative_activation_output_error": activation_error,
+                "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and activation_error <= ERROR_LIMIT,
+            })
+
+    valid = [item for item in evaluated if item["meets_95pct_accuracy"]]
+    if valid:
+        chosen = min(valid, key=lambda item: (item["encoded_bytes"], item["relative_activation_output_error"]))
+    else:
+        chosen = min(evaluated, key=lambda item: (max(item["relative_weight_error"], item["relative_activation_output_error"]), item["encoded_bytes"]))
+    return {
+        "selected": chosen,
+        "candidate_count": len(evaluated),
+        "valid_candidate_count": len(valid),
+        "native_mxfp4_bytes": baseline_bytes,
+        "candidate_results": sorted(evaluated, key=lambda item: item["encoded_bytes"])[:8],
+    }
+
+
+def main() -> None:
+    torch.set_num_threads(1)
+    torch.manual_seed(SEED)
+    path = hf_hub_download(repo_id=REPO, filename=BUNDLE, repo_type="model")
+    result = {
+        "dataset": REPO,
+        "bundle": BUNDLE,
+        "tile_size": TILE,
+        "error_limit": ERROR_LIMIT,
+        "residual_bits_tested": list(RESIDUAL_BITS),
+        "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "value_clusters", "sequential_residual_fitting"],
+        "selection_rule": "smallest actual encoded representation satisfying both <=5% relative weight error and <=5% relative activation output error",
+        "activation_test": f"{BATCH} seeded Gaussian input vectors per tile; preliminary operator test, not a calibration corpus",
+        "matrices": [],
+    }
+    with safe_open(path, framework="pt", device="cpu") as f:
+        keys = set(f.keys())
+        for layer, projection in LAYERS_AND_PROJECTIONS:
+            prefix = f"language_model.model.layers.{layer}.block_sparse_moe.experts.0.{projection}"
+            pkey, skey = prefix + ".weight_packed", prefix + ".weight_scale"
+            if pkey not in keys or skey not in keys:
+                raise KeyError(f"missing Kimi tensor pair for {prefix}")
+            matrix = decode_mxfp4(f.get_tensor(pkey), f.get_tensor(skey)).float().contiguous()
+            matrix_result = {
+                "layer": layer,
+                "projection": projection,
+                "source_shape": list(matrix.shape),
+                "tile_size": TILE,
+                "tiles": [],
+            }
+            for row in range(0, matrix.shape[0] - TILE + 1, TILE):
+                for col in range(0, matrix.shape[1] - TILE + 1, TILE):
+                    tile = matrix[row:row + TILE, col:col + TILE].contiguous()
+                    x = torch.randn(BATCH, TILE)
+                    report = evaluate_tile(tile, x)
+                    selected = report["selected"]
+                    matrix_result["tiles"].append({
+                        "origin": [row, col],
+                        "selected": selected,
+                        "candidate_count": report["candidate_count"],
+                        "valid_candidate_count": report["valid_candidate_count"],
+                        "best_eight_by_size": report["candidate_results"],
+                    })
+            result["matrices"].append(matrix_result)
+            chosen = [tile["selected"] for tile in matrix_result["tiles"]]
+            print(json.dumps({
+                "matrix": f"layer={layer} projection={projection}",
+                "tiles": len(chosen),
+                "tiles_meeting_error": sum(x["meets_95pct_accuracy"] for x in chosen),
+                "mean_weight_error": sum(x["relative_weight_error"] for x in chosen) / len(chosen),
+                "mean_output_error": sum(x["relative_activation_output_error"] for x in chosen) / len(chosen),
+                "mean_storage_ratio_vs_native": sum(x["ratio_vs_native_mxfp4"] for x in chosen) / len(chosen),
+            }), flush=True)
+
+    all_tiles = [tile for matrix in result["matrices"] for tile in matrix["tiles"]]
+    chosen = [tile["selected"] for tile in all_tiles]
+    total_encoded = sum(item["encoded_bytes"] for item in chosen)
+    total_native = sum(item["native_mxfp4_bytes"] for item in chosen)
+    result["summary"] = {
+        "matrices_tested": len(result["matrices"]),
+        "tiles_tested": len(all_tiles),
+        "tiles_meeting_95pct_accuracy": sum(x["meets_95pct_accuracy"] for x in chosen),
+        "total_encoded_bytes": total_encoded,
+        "total_native_mxfp4_bytes": total_native,
+        "overall_storage_ratio_vs_native_mxfp4": total_native / total_encoded,
+        "mean_weight_error": sum(x["relative_weight_error"] for x in chosen) / len(chosen),
+        "mean_activation_output_error": sum(x["relative_activation_output_error"] for x in chosen) / len(chosen),
+        "selected_methods": {
+            method: sum(x["method"] == method for x in chosen)
+            for method in sorted({x["method"] for x in chosen})
+        },
+        "selected_residual_bits": {
+            str(bits): sum(x["residual_bits"] == bits for x in chosen)
+            for bits in RESIDUAL_BITS
+        },
+    }
+    Path("kimi_tile_mixed_search_results.json").write_text(json.dumps(result, indent=2))
+    lines = [
+        "# MORPH — tile-local mixed equation search on real Kimi K3.1 weights",
+        "",
+        f"Tested {len(all_tiles)} independent {TILE}×{TILE} tiles from {len(result['matrices'])} real expert matrices.",
+        "Each tile independently chooses the smallest representation meeting both 95% relative reconstruction accuracy and 95% activation-output accuracy.",
+        "",
+        "| Metric | Result |",
+        "|---|---:|",
+        f"| Tiles meeting both error limits | {result['summary']['tiles_meeting_95pct_accuracy']}/{len(all_tiles)} |",
+        f"| Encoded bytes | {total_encoded:,} |",
+        f"| Native MXFP4 bytes | {total_native:,} |",
+        f"| Storage ratio vs native MXFP4 | {total_native / total_encoded:.3f}× |",
+        f"| Mean relative weight error | {result['summary']['mean_weight_error']:.3%} |",
+        f"| Mean activation-output error | {result['summary']['mean_activation_output_error']:.3%} |",
+        "",
+        "## Selected methods",
+        "",
+        "| Method | Tile count |",
+        "|---|---:|",
+    ]
+    for method, count in result["summary"]["selected_methods"].items():
+        lines.append(f"| {method} | {count} |")
+    lines.extend(["", "## Selected residual precision", "", "| Bits | Tile count |", "|---:|---:|"])
+    for bits, count in result["summary"]["selected_residual_bits"].items():
+        lines.append(f"| {bits} | {count} |")
+    lines.extend(["", "Detailed per-tile candidates and error metrics are in the JSON artifact.", ""])
+    Path("kimi_tile_mixed_search_results.md").write_text("\n".join(lines))
+    print(json.dumps(result["summary"], indent=2))
+
+
+if __name__ == "__main__":
+    main()
