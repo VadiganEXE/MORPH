@@ -1,5 +1,9 @@
 name: Kimi tile-local mixed equation search
 
+concurrency:
+  group: kimi-tile-search-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   workflow_dispatch:
   push:
