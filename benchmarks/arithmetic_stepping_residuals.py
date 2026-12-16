@@ -212,6 +212,10 @@ def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label, baseline_ra
             if best is None:
                 best=make_payload(x,starts,steps,maxk,mode,0.0)
             results.append({"family":family,**best})
+    for row in results:
+        row["ratio_vs_raw"] = float(baseline_raw_bytes / max(1,row["serialized_bytes"]))
+        row["ratio_vs_zlib"] = float(baseline_zlib_bytes / max(1,row["zlib_bytes"]))
+        row["ratio_vs_zstd"] = float(baseline_zstd_bytes / max(1,row["zstd_bytes"]))
     return {"dataset":dataset,"tensor":tensor,"shape":list(shape),"source_dtype":dtype_label,
       "values":int(x.size),"baseline_label":baseline_label,"baseline_raw_bytes":int(baseline_raw_bytes),"baseline_zlib_bytes":int(baseline_zlib_bytes),"baseline_zstd_bytes":int(baseline_zstd_bytes),"results":results}
 
