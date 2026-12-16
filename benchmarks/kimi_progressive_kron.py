@@ -108,6 +108,8 @@ def main() -> None:
             )
             approximation = torch.zeros_like(weight)
             factors: list[tuple[torch.Tensor, torch.Tensor]] = []
+            equation_output = torch.zeros_like(reference)
+            activation_source = x.reshape(x.shape[0], C1, C2)
             found: dict[float, dict] = {}
 
             for component in range(min(u.shape[1], vh.shape[0])):
@@ -116,6 +118,9 @@ def main() -> None:
                 right = (vh[component, :].reshape(R2, C2) * root).to(torch.float16).float()
                 factors.append((left, right))
                 approximation.add_(torch.kron(left, right))
+                intermediate = activation_source @ right.T
+                component_output = (intermediate.transpose(1, 2) @ left.T).transpose(1, 2)
+                equation_output.add_(component_output.reshape_as(equation_output))
                 residual = weight - approximation
                 flat = residual.reshape(-1)
                 residual_energy = float(flat.square().sum())
@@ -134,7 +139,6 @@ def main() -> None:
                         continue
 
                     stored_values = flat.index_select(0, top_indices)
-                    equation_output = direct_kron_projection(x, factors)
                     corrected_output = add_sparse_residual(
                         equation_output, x, top_indices, stored_values
                     )
