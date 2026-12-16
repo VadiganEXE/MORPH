@@ -24,7 +24,7 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-      - run: python -m pip install pytest safetensors huggingface_hub hf_xet
+      - run: python -m pip install numpy pytest safetensors huggingface_hub hf_xet
       - name: Test equation engine
         run: PYTHONPATH=src pytest -q tests/test_equations.py
       - name: Fit one complete Kimi matrix without tiling
