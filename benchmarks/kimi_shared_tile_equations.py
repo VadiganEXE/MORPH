@@ -277,7 +277,6 @@ def build_sparse_correction(
     quantized: torch.Tensor,
     signed_payload: bytes,
     bits: int,
-    activations: torch.Tensor,
 ) -> tuple[torch.Tensor, bytes] | None:
     error = (residual.float() - quantized.float()).reshape(-1)
     _, sorted_indices = torch.sort(error.abs(), descending=True)
@@ -561,6 +560,8 @@ def main() -> None:
         for tc in range(tile_cols):
             tile = weight[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE].contiguous()
             candidates = []
+            generator = torch.Generator().manual_seed(SEED + tile_index * 13)
+            x = torch.randn((96, TILE), generator=generator)
             for degree in LOCAL_DEGREES:
                 design = features[degree]
                 coeff = (pseudoinverses[degree] @ tile.reshape(-1, 1).double())[:, 0]
@@ -570,14 +571,12 @@ def main() -> None:
                 residual_options = []
                 e2m1_hat, e2m1_payload, _ = quantize_e2m1(residual)
                 residual_options.append((b"E" + e2m1_payload, e2m1_hat, "e2m1"))
-                generator = torch.Generator().manual_seed(SEED + tile_index * 13 + degree)
-                x = torch.randn((96, TILE), generator=generator)
                 for bits in (1, 2, 3):
                     signed_hat, signed_payload = quantize_signed_residual(residual, bits)
                     tagged = b"Q" + bytes([bits]) + signed_payload
                     residual_options.append((tagged, signed_hat, f"signed_{bits}bit"))
                     sparse = build_sparse_correction(
-                        residual, tile, base, signed_hat, signed_payload, bits, x
+                        residual, tile, base, signed_hat, signed_payload, bits
                     )
                     if sparse is not None:
                         sparse_hat, sparse_payload = sparse
@@ -587,17 +586,22 @@ def main() -> None:
                 for tagged_payload, residual_hat, quantizer_name in residual_options:
                     reconstructed = base + residual_hat
                     werr = relative_error(reconstructed, tile)
-                    oerr = relative_error(F.linear(x, reconstructed), F.linear(x, tile))
                     terms = coeff16.numel()
                     encoded = len(tagged_payload) + terms * 2 + 12
-                    if werr <= TILE_LIMIT and oerr <= TILE_LIMIT:
+                    if werr <= TILE_LIMIT:
                         candidates.append((
                             encoded, degree, coeff16, tagged_payload, residual_hat,
-                            reconstructed, werr, oerr, quantizer_name
+                            reconstructed, werr, quantizer_name
                         ))
-            if candidates:
-                chosen = min(candidates, key=lambda item: item[0])
-                _, degree, coeff16, tagged_payload, residual_hat, reconstructed, werr, oerr, quantizer_name = chosen
+            selected = None
+            for candidate in sorted(candidates, key=lambda item: item[0]):
+                _, degree, coeff16, tagged_payload, residual_hat, reconstructed, werr, quantizer_name = candidate
+                oerr = relative_error(F.linear(x, reconstructed), F.linear(x, tile))
+                if oerr <= TILE_LIMIT:
+                    selected = (degree, coeff16, tagged_payload, residual_hat, reconstructed, werr, oerr, quantizer_name)
+                    break
+            if selected is not None:
+                degree, coeff16, tagged_payload, residual_hat, reconstructed, werr, oerr, quantizer_name = selected
                 tile_degrees.append(degree)
                 tile_coeffs[tile_index, :coeff16.numel()] = coeff16.float()
                 tile_raw_residuals.append((tile - (features[degree] @ coeff16.double()).reshape(TILE, TILE).float()).clone())
