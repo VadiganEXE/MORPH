@@ -54,6 +54,18 @@ def unpack_bits(data,count,bits):
         word |= np.where(valid,src[np.minimum(target,src.size-1)].astype(np.uint64),0) << (8*j)
     return ((word>>shift)&((1<<bits)-1)).astype(np.uint32)
 
+
+def byte_plane_shuffle(data, itemsize):
+    """Transpose byte lanes: [item0.b0,b1,...] -> [all b0, all b1,...]."""
+    a=np.frombuffer(data,dtype=np.uint8)
+    if a.size % itemsize: raise ValueError("byte-plane input is not element aligned")
+    return a.reshape(-1,itemsize).T.copy().tobytes()
+
+def byte_plane_unshuffle(data, itemsize):
+    a=np.frombuffer(data,dtype=np.uint8)
+    if a.size % itemsize: raise ValueError("byte-plane input is not element aligned")
+    return a.reshape(itemsize,-1).T.copy().tobytes()
+
 def choose_starts(x, steps, phases=128):
     lo,hi=float(np.min(x)),float(np.max(x))
     sample=x if x.size<=100000 else x[np.linspace(0,x.size-1,100000,dtype=np.int64)]
@@ -127,7 +139,7 @@ def decode_payload(payload, dtype):
     starts=np.asarray(starts,dtype=np.float64); steps=np.asarray(steps,dtype=np.float64); maxk=np.asarray(maxk,dtype=np.int64)
     decoded=np.empty(n,dtype=dtype)
     ix=np.arange(n,dtype=np.uint64)
-    if mode_id in (0,2):
+    if mode_id in (0,2,3):
         owner=(ix%count).astype(np.int64)
         k=((ix//count)%(maxk[owner]+1)).astype(np.int64)
         pred=starts[owner]+steps[owner]*k
@@ -158,7 +170,7 @@ def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
     owner_bits=max(1,math.ceil(math.log2(len(steps))))
     kbits=max(1,int(math.ceil(math.log2(int(max(maxk))+1))))
     bank=bytearray()
-    mode_id={"coordinate":0,"step_indexed":1,"bitmap_coordinate":2}[mode]
+    mode_id={"coordinate":0,"step_indexed":1,"bitmap_coordinate":2,"zero_grid":3}[mode]
     bank += struct.pack("<4sBBH",b"MAE1",len(steps),mode_id,0)
     for s,st,mk in zip(starts,steps,maxk):
         bank += struct.pack("<ddI",float(s),float(st),int(mk))
@@ -204,7 +216,7 @@ def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label, baseline_ra
     results=[]
     for family,steps in (("prime_coprime",PRIME_STEPS),("uniform",UNIFORM_STEPS)):
         starts,steps,maxk,lo,hi=equation_bank(x,steps)
-        for mode in ("coordinate","step_indexed","bitmap_coordinate"):
+        for mode in ("coordinate","step_indexed","bitmap_coordinate","zero_grid"):
             assignment=(coordinate_assignment(x,starts,steps,maxk) if mode in ("coordinate","bitmap_coordinate")
                         else best_assignment(x,starts,steps,maxk))
             exact=make_payload(x,starts,steps,maxk,mode,0.0,assignment)
