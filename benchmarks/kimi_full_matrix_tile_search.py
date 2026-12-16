@@ -75,10 +75,9 @@ def estimate_base_macs(method: str, n: int) -> int:
 
 def residual_sequence_candidates(
     tile: torch.Tensor,
+    prepared: dict[int, tuple[torch.Tensor, torch.Tensor]],
 ) -> list[tuple[str, torch.Tensor, int]]:
-    first, first_bytes = polynomial_approximation(
-        tile, 1, prepare_polynomial_bases()
-    )
+    first, first_bytes = polynomial_approximation(tile, 1, prepared)
     residual = tile - first
     proposals = []
     for fraction in (0.01, 0.02, 0.05, 0.10):
@@ -98,7 +97,7 @@ def evaluate_tile(
 ) -> dict:
     norm = float(tile.norm().clamp_min(1e-12))
     candidates = [("zero_base", torch.zeros_like(tile), 0)]
-    candidates.extend(residual_sequence_candidates(tile))
+    candidates.extend(residual_sequence_candidates(tile, prepared))
     for degree in DEGREES:
         base, base_bytes = polynomial_approximation(tile, degree, prepared)
         candidates.append((f"coordinate_polynomial_degree_{degree}", base, base_bytes))
