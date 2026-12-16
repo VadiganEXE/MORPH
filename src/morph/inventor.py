@@ -383,12 +383,13 @@ def invent_equations(
     # conservative: no hidden quantization and no false sparse-residual win.
     source_element_bytes = weight.element_size()
     residual_cast = residual.to(dtype=weight.dtype)
+    decoded_residual = residual_cast.to(dtype=torch.float64)
     residual_bytes = residual_cast.numel() * source_element_bytes
-    equation_bytes += 8 * 2  # per-equation affine/record framing allowance
+    equation_bytes += 4  # uint32 equation-count header
     represented_bytes = equation_bytes + residual_bytes
     relative_error = float(torch.linalg.vector_norm((reconstruction + decoded_residual).reshape(shape) - original) /
                            torch.linalg.vector_norm(original).clamp_min(1e-30))
-    validation_error = math.sqrt(float(residual[valid].square().sum()) /
+    validation_error = math.sqrt(float(decoded_residual[valid].square().sum()) /
                                  max(float(target0[valid].square().sum()), 1e-30))
     return InventorReport(
         shape=shape,
