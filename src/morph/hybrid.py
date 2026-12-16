@@ -15,7 +15,7 @@ import zlib
 import torch
 from torch import Tensor
 
-from .inventor import InventedEquation, _coordinate_grid, encode_equation, invent_equations
+from .inventor import InventedEquation, _coordinate_grid, decode_equation, encode_equation, invent_equations
 
 
 @dataclass(frozen=True)
@@ -39,16 +39,15 @@ class HybridReport:
     original_compressed_bytes: int
     candidate_count: int
     equation_search_seconds: float
+    payload: bytes
+
+    def to_bytes(self) -> bytes:
+        """Return the actual compact binary representation."""
+        return self.payload
 
     def decode(self) -> Tensor:
-        """Reconstruct from the stored SVD factors, equations, and sparse fixes."""
-        low_rank = (
-            self.u.to(torch.float64) * self.singular_values.to(torch.float64)
-        ) @ self.vh.to(torch.float64)
-        result = low_rank + _decode_equations(self.equations, self.shape)
-        if self.correction_indices.numel():
-            result.reshape(-1)[self.correction_indices] += self.correction_values.to(torch.float64)
-        return result.to(dtype=self.reconstruction.dtype)
+        """Decode the serialized payload, not the encoder-side working tensors."""
+        return decode_hybrid(self.payload)
 
     @property
     def compression_ratio(self) -> float:
@@ -86,6 +85,87 @@ def _select_sparse_corrections(
     keep = int(valid_counts[0, 0]) + 1 if valid_counts.numel() else flat.numel()
     chosen = order[:keep]
     return chosen.to(torch.int64), flat[chosen].to(torch.float32)
+
+
+def decode_hybrid(payload: bytes) -> Tensor:
+    """Decode a payload emitted by fit_svd_equation_sparse."""
+    header_size = struct.calcsize("<IIIIIII")
+    if len(payload) < header_size:
+        raise ValueError("truncated hybrid payload")
+    rows, cols, rank, equation_count, source_code, index_code, sparse_count = struct.unpack_from(
+        "<IIIIIII", payload, 0
+    )
+    source_dtypes = {1: torch.float16, 2: torch.float32, 3: torch.float64, 4: torch.bfloat16}
+    index_dtypes = {1: torch.uint16, 2: torch.uint32, 3: torch.uint64}
+    if source_code not in source_dtypes or index_code not in index_dtypes:
+        raise ValueError("unsupported hybrid payload dtype code")
+    source_dtype = source_dtypes[source_code]
+    index_dtype = index_dtypes[index_code]
+    offset = header_size
+
+    def read_section() -> bytes:
+        nonlocal offset
+        if offset + 4 > len(payload):
+            raise ValueError("truncated hybrid section length")
+        size = struct.unpack_from("<I", payload, offset)[0]
+        offset += 4
+        if offset + size > len(payload):
+            raise ValueError("truncated hybrid section")
+        section = payload[offset:offset + size]
+        offset += size
+        return section
+
+    equation_blob = read_section()
+    svd_blob = read_section()
+    sparse_blob = read_section()
+    if offset != len(payload):
+        raise ValueError("unexpected trailing bytes in hybrid payload")
+
+    equations = []
+    equation_offset = 0
+    for _ in range(equation_count):
+        if equation_offset + 4 > len(equation_blob):
+            raise ValueError("truncated equation record length")
+        size = struct.unpack_from("<I", equation_blob, equation_offset)[0]
+        equation_offset += 4
+        if equation_offset + size > len(equation_blob):
+            raise ValueError("truncated equation record")
+        equations.append(decode_equation(equation_blob[equation_offset:equation_offset + size]))
+        equation_offset += size
+    if equation_offset != len(equation_blob):
+        raise ValueError("unexpected trailing bytes in equation section")
+
+    expected_svd_bytes = (rows * rank + rank + rank * cols) * 4
+    if len(svd_blob) != expected_svd_bytes:
+        raise ValueError("SVD section length does not match matrix shape and rank")
+    factors = torch.frombuffer(bytearray(svd_blob), dtype=torch.float32).clone()
+    cursor = 0
+    u = factors[cursor:cursor + rows * rank].reshape(rows, rank)
+    cursor += rows * rank
+    singular_values = factors[cursor:cursor + rank]
+    cursor += rank
+    vh = factors[cursor:cursor + rank * cols].reshape(rank, cols)
+    low_rank = (u.to(torch.float64) * singular_values.to(torch.float64)) @ vh.to(torch.float64)
+
+    index_size = torch.empty((), dtype=index_dtype).element_size()
+    value_size = torch.empty((), dtype=source_dtype).element_size()
+    expected_sparse_bytes = sparse_count * (index_size + value_size)
+    if len(sparse_blob) != expected_sparse_bytes:
+        raise ValueError("sparse section length does not match correction count")
+    index_bytes = sparse_count * index_size
+    if sparse_count:
+        indices = torch.frombuffer(bytearray(sparse_blob[:index_bytes]), dtype=index_dtype).to(torch.int64)
+        values = torch.frombuffer(bytearray(sparse_blob[index_bytes:]), dtype=source_dtype).to(torch.float64)
+    else:
+        indices = torch.empty(0, dtype=torch.int64)
+        values = torch.empty(0, dtype=torch.float64)
+
+    result = low_rank + _decode_equations(tuple(equations), (rows, cols))
+    if sparse_count:
+        if int(indices.max()) >= rows * cols:
+            raise ValueError("sparse correction index is outside the matrix")
+        result.reshape(-1)[indices] += values
+    return result.reshape(rows, cols).to(dtype=source_dtype)
 
 
 def fit_svd_equation_sparse(
@@ -173,8 +253,18 @@ def fit_svd_equation_sparse(
     value_bytes = _tensor_bytes(stored_values)
     sparse_blob = index_bytes + value_bytes
     svd_blob = _tensor_bytes(u) + _tensor_bytes(singular_values) + _tensor_bytes(vh)
+    source_dtype_codes = {
+        torch.float16: 1, torch.float32: 2, torch.float64: 3, torch.bfloat16: 4
+    }
+    index_dtype_codes = {torch.uint16: 1, torch.uint32: 2, torch.uint64: 3}
+    if source.dtype not in source_dtype_codes:
+        raise ValueError(f"unsupported source dtype for hybrid serialization: {source.dtype}")
     payload = (
-        struct.pack("<IIII", rows, cols, rank, len(equation_report.equations))
+        struct.pack(
+            "<IIIIIII", rows, cols, rank, len(equation_report.equations),
+            source_dtype_codes[source.dtype], index_dtype_codes[index_dtype],
+            int(indices.numel()),
+        )
         + struct.pack("<I", len(equation_blob)) + equation_blob
         + struct.pack("<I", len(svd_blob)) + svd_blob
         + struct.pack("<I", len(sparse_blob)) + sparse_blob
@@ -200,4 +290,5 @@ def fit_svd_equation_sparse(
         original_compressed_bytes=len(zlib.compress(original_blob, level=9)),
         candidate_count=equation_report.candidate_count,
         equation_search_seconds=equation_report.train_seconds,
+        payload=payload,
     )
