@@ -351,28 +351,28 @@ def build_sparse_correction(
     return corrected, payload
 
 def decode_sparse_residual(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
-    if len(payload) < 3:
+    if len(payload) < 5:
         raise ValueError("truncated sparse residual payload")
     bits = payload[0]
-    count = struct.unpack_from("<H", payload, 1)[0]
+    count, index_size = struct.unpack_from("<HH", payload, 1)
     values_count = math.prod(shape)
     packed_size = (values_count * bits + 7) // 8
     scale_count = values_count // 32
     base_size = packed_size + scale_count
-    index_size = (count * 12 + 7) // 8
     value_size = count * 2
-    if len(payload) != 3 + base_size + index_size + value_size:
+    if len(payload) != 5 + base_size + index_size + value_size:
         raise ValueError("sparse residual payload length mismatch")
-    base = decode_signed_residual(payload[3:3 + base_size], shape, bits).reshape(-1)
-    index_start = 3 + base_size
-    indices = unpack_indices12(payload[index_start:index_start + index_size], count)
+    base = decode_signed_residual(payload[5:5 + base_size], shape, bits).reshape(-1)
+    index_start = 5 + base_size
+    indices = unpack_delta_indices(payload[index_start:index_start + index_size], count)
+    if bool((indices >= values_count).any()):
+        raise ValueError("sparse residual correction index out of range")
     values_start = index_start + index_size
     values = torch.frombuffer(
         bytearray(payload[values_start:]), dtype=torch.float16
     ).clone().float()
-    base[indices] += values
+    base.index_add_(0, indices, values)
     return base.reshape(shape)
-
 
 def decode_e2m1(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
     count = math.prod(shape)
