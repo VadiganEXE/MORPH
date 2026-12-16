@@ -1,4 +1,4 @@
-"""Benchmark packed tolerance-window SVD+equation overrides on a Kimi tile."""
+"""Rank sweep of masked SVD + symbolic equations on an original Kimi tile."""
 from __future__ import annotations
 
 import json
@@ -14,6 +14,17 @@ from morph.masked import fit_masked_svd_equation
 
 LAYER, EXPERT, PROJECTION = 1, 0, "w1"
 TILE = 128
+RANKS = (1, 2, 4, 8)
+ERROR_BUDGET = 0.01
+
+
+def activation_error(reference: torch.Tensor, reconstructed: torch.Tensor, probe: torch.Tensor) -> float:
+    expected = reference.float() @ probe.T
+    actual = reconstructed.float() @ probe.T
+    return float(
+        torch.linalg.vector_norm(actual - expected)
+        / torch.linalg.vector_norm(expected).clamp_min(1e-30)
+    )
 
 
 def main() -> None:
@@ -30,88 +41,82 @@ def main() -> None:
             + bytes(scales[:TILE, : TILE // 32].contiguous().untyped_storage())
         )
     native_zlib = len(zlib.compress(native, 9))
-    svd_only = fit_masked_svd_equation(
-        weight,
-        rank=8,
-        max_relative_error=0.01,
-        max_equations=0,
-        seed=20261216,
-    )
-    report = fit_masked_svd_equation(
-        weight,
-        rank=8,
-        max_relative_error=0.01,
-        max_equations=4,
-        population_size=128,
-        generations=4,
-        optimization_steps=50,
-        min_validation_r2=0.02,
-        seed=20261216,
-    )
-    decoded_payload = report.decode()
-    svd_only_decoded = svd_only.decode()
+    fp16_zlib = len(zlib.compress(bytes(weight.contiguous().untyped_storage()), 9))
     generator = torch.Generator(device="cpu").manual_seed(20261216)
     probe = torch.randn((256, TILE), generator=generator, dtype=torch.float32)
-    reference_output = weight.float() @ probe.T
-    reconstructed_output = decoded_payload.float() @ probe.T
-    svd_only_output = svd_only_decoded.float() @ probe.T
-    svd_only_activation_relative_error = float(
-        torch.linalg.vector_norm(svd_only_output - reference_output)
-        / torch.linalg.vector_norm(reference_output).clamp_min(1e-30)
-    )
-    activation_relative_error = float(
-        torch.linalg.vector_norm(reconstructed_output - reference_output)
-        / torch.linalg.vector_norm(reference_output).clamp_min(1e-30)
-    )
-    if not torch.equal(decoded_payload, report.reconstruction):
-        raise AssertionError("serialized decoder differs from encoder reconstruction")
-    result = {
+
+    results = []
+    for rank in RANKS:
+        control = fit_masked_svd_equation(
+            weight, rank=rank, max_relative_error=ERROR_BUDGET,
+            max_equations=0, seed=20261216,
+        )
+        report = fit_masked_svd_equation(
+            weight, rank=rank, max_relative_error=ERROR_BUDGET,
+            max_equations=4, population_size=64, generations=3,
+            optimization_steps=40, min_validation_r2=0.02, seed=20261216,
+        )
+        decoded_control = control.decode()
+        decoded_report = report.decode()
+        if not torch.equal(decoded_control, control.reconstruction):
+            raise AssertionError("SVD-only decoder differs from its encoder")
+        if not torch.equal(decoded_report, report.reconstruction):
+            raise AssertionError("equation decoder differs from its encoder")
+        row = {
+            "rank": rank,
+            "equation_count": len(report.equations),
+            "equations": [e.expression for e in report.equations],
+            "candidate_count": report.candidate_count,
+            "epsilon": report.epsilon,
+            "error_budget": ERROR_BUDGET,
+            "svd_only": {
+                "hit_rate": control.hit_rate,
+                "override_count": control.override_count,
+                "relative_frobenius_error": control.relative_error,
+                "payload_bytes": control.payload_bytes,
+                "compressed_payload_bytes": control.compressed_payload_bytes,
+                "activation_probe_relative_error": activation_error(weight, decoded_control, probe),
+            },
+            "equation_assisted": {
+                "hit_rate": report.hit_rate,
+                "override_count": report.override_count,
+                "relative_frobenius_error": report.relative_error,
+                "payload_bytes": report.payload_bytes,
+                "compressed_payload_bytes": report.compressed_payload_bytes,
+                "activation_probe_relative_error": activation_error(weight, decoded_report, probe),
+            },
+            "equation_delta": {
+                "hit_rate_points": (report.hit_rate - control.hit_rate) * 100.0,
+                "compressed_bytes_saved": control.compressed_payload_bytes - report.compressed_payload_bytes,
+            },
+            "ratio_vs_native_mxfp4_zlib": native_zlib / max(report.compressed_payload_bytes, 1),
+            "ratio_vs_decoded_fp16_zlib": fp16_zlib / max(report.compressed_payload_bytes, 1),
+            "beats_native_mxfp4": report.compressed_payload_bytes < native_zlib,
+            "search_seconds": report.search_seconds,
+            "decoder_exact_match": True,
+        }
+        results.append(row)
+        print(json.dumps({"rank_result": row}), flush=True)
+
+    output = {
         "dataset": REPO,
-        "source": "MXFP4 E2M1 + E8M0 group-32 scales decoded to FP16",
+        "bundle": BUNDLE,
+        "source_precision": "original MXFP4 E2M1 + E8M0 group-32 scales, decoded to FP16 for fitting",
         "layer": LAYER,
         "expert": EXPERT,
         "projection": PROJECTION,
+        "source_shape": list(decoded.shape),
         "tile": [TILE, TILE],
-        "svd_rank": report.rank,
-        "svd_only_control": {
-            "equation_count": 0,
-            "hit_rate": svd_only.hit_rate,
-            "override_count": svd_only.override_count,
-            "relative_frobenius_error": svd_only.relative_error,
-            "payload_bytes": svd_only.payload_bytes,
-            "compressed_payload_bytes": svd_only.compressed_payload_bytes,
-            "random_activation_probe_relative_error": svd_only_activation_relative_error,
-        },
-        "equation_added_delta": {
-            "hit_rate_points": (report.hit_rate - svd_only.hit_rate) * 100.0,
-            "compressed_bytes_saved_vs_svd_only": svd_only.compressed_payload_bytes - report.compressed_payload_bytes,
-        },
-        "equation_count": len(report.equations),
-        "equations": [e.expression for e in report.equations],
-        "candidate_count": report.candidate_count,
-        "epsilon": report.epsilon,
-        "hit_rate": report.hit_rate,
-        "override_count": report.override_count,
-        "override_fraction": 1.0 - report.hit_rate,
-        "relative_frobenius_error": report.relative_error,
-        "random_activation_probe_relative_error": activation_relative_error,
-        "random_activation_probe_count": int(probe.shape[0]),
-        "equation_bytes": report.equation_bytes,
-        "svd_bytes": report.svd_bytes,
-        "packed_mask_bytes": report.mask_bytes,
-        "absolute_override_bytes": report.override_value_bytes,
-        "payload_bytes": report.payload_bytes,
-        "compressed_payload_bytes": report.compressed_payload_bytes,
-        "decoded_fp16_zlib_bytes": report.original_compressed_bytes,
+        "tile_coordinates": "rows 0:128, columns 0:128",
+        "native_mxfp4_tile_bytes": len(native),
         "native_mxfp4_zlib_bytes": native_zlib,
-        "ratio_vs_decoded_fp16_zlib": report.original_compressed_bytes / max(report.compressed_payload_bytes, 1),
-        "ratio_vs_native_mxfp4_zlib": native_zlib / max(report.compressed_payload_bytes, 1),
-        "search_seconds": report.search_seconds,
-        "decoder_exact_match": True,
-        "beats_native_mxfp4": report.compressed_payload_bytes < native_zlib,
+        "decoded_fp16_tile_bytes": weight.numel() * weight.element_size(),
+        "decoded_fp16_zlib_bytes": fp16_zlib,
+        "rank_sweep": list(RANKS),
+        "results": results,
     }
-    Path("kimi_masked_results.json").write_text(json.dumps(result, indent=2))
-    print(json.dumps(result, indent=2), flush=True)
+    Path("kimi_masked_results.json").write_text(json.dumps(output, indent=2))
+    print(json.dumps(output, indent=2), flush=True)
 
 
 if __name__ == "__main__":
