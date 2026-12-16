@@ -10,6 +10,7 @@ on:
       - "tests/test_equations.py"
       - "benchmarks/kimi_progressive_equations.py"
       - "benchmarks/kimi_progressive_svd.py"
+      - "benchmarks/kimi_progressive_kron.py"
       - ".github/workflows/kimi-progressive-equations.yml"
 
 jobs:
@@ -34,6 +35,10 @@ jobs:
         env:
           HF_HUB_ENABLE_HF_TRANSFER: "0"
         run: PYTHONPATH=src:benchmarks python benchmarks/kimi_progressive_svd.py
+      - name: Benchmark incremental Kronecker equations on ten real Kimi tiles
+        env:
+          HF_HUB_ENABLE_HF_TRANSFER: "0"
+        run: PYTHONPATH=src:benchmarks python benchmarks/kimi_progressive_kron.py
       - uses: actions/upload-artifact@v4
         with:
           name: kimi-progressive-equation-results
@@ -42,4 +47,6 @@ jobs:
             kimi_progressive_equation_results.md
             kimi_progressive_svd_results.json
             kimi_progressive_svd_results.md
+            kimi_progressive_kron_results.json
+            kimi_progressive_kron_results.md
           if-no-files-found: error
