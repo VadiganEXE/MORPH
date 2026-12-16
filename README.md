@@ -37,17 +37,21 @@ report = invent_equations(
 for equation in report.equations:
     print(equation.expression, equation.validation_r2)
 print("equation bytes:", report.equation_bytes)
-print("residual bytes:", report.residual_bytes)
-print("total bytes:", report.represented_bytes)
-print("storage ratio:", report.storage_ratio)
+print("raw residual bytes:", report.residual_bytes)
+print("zlib residual bytes:", report.residual_compressed_bytes)
+print("zlib original bytes:", report.original_compressed_bytes)
+print("zlib represented bytes:", report.represented_compressed_bytes)
+print("storage ratio vs zlib:", report.storage_ratio_vs_zlib)
 ```
 
 The fit uses a deterministic held-out coordinate split. Equations are accepted
 only when they improve held-out residual error. Remaining residuals are retained
 in the original source dtype; no quantization or sparse-residual shortcut is
-used. Equation ASTs and constants have explicit binary byte accounting.
-Consequently this first inventor is intentionally conservative and will not
-claim compression when the residual remains dense. It currently supports
+used. The report includes both raw residual bytes and exact zlib-compressed
+residual bytes, plus the zlib-compressed original baseline. Equation ASTs and
+constants have explicit binary byte accounting. Consequently this first
+inventor is intentionally conservative and will not claim compression when
+the residual remains dense. It currently supports
 2-D matrices and is an evolutionary search baseline, not yet a universal
 equation-discovery solution.
 
