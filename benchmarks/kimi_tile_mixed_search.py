@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import zlib
 from pathlib import Path
 
@@ -25,7 +26,9 @@ from safetensors import safe_open
 from kimi_real_weights import BUNDLE, LAYERS_AND_PROJECTIONS, REPO, decode_mxfp4
 
 
-TILE = 64
+TILE = int(os.environ.get("MORPH_TILE_SIZE", "64"))
+GRID = int(os.environ.get("MORPH_TILE_GRID", "4"))
+RESULT_SUFFIX = os.environ.get("MORPH_RESULT_SUFFIX", "")
 ERROR_LIMIT = 0.05
 RESIDUAL_BITS = (0, 2, 3, 4, 8)
 SCALE_FORMATS = ("fp16", "e8m0")
@@ -611,7 +614,7 @@ def main() -> None:
         "dataset": REPO,
         "bundle": BUNDLE,
         "tile_size": TILE,
-        "tile_sampling": "16 evenly distributed tiles per matrix (4x4 grid); this is a search sample, not full-matrix coverage; column origins align to MXFP4 group boundaries",
+        "tile_sampling": f"{GRID * GRID} evenly distributed tiles per matrix ({GRID}x{GRID} grid); this is a search sample, not full-matrix coverage; column origins align to MXFP4 group boundaries",
         "error_limit": ERROR_LIMIT,
         "residual_bits_tested": list(RESIDUAL_BITS),
         "sparse_residual_keep_fractions": [0.125, 0.25, 0.50, 0.75],
@@ -637,9 +640,9 @@ def main() -> None:
                 "tile_size": TILE,
                 "tiles": [],
             }
-            row_starts = torch.linspace(0, matrix.shape[0] - TILE, 4).round().to(torch.int64).tolist()
+            row_starts = torch.linspace(0, matrix.shape[0] - TILE, GRID).round().to(torch.int64).tolist()
             col_starts = (
-                (torch.linspace(0, matrix.shape[1] - TILE, 4).round().to(torch.int64) // 32) * 32
+                (torch.linspace(0, matrix.shape[1] - TILE, GRID).round().to(torch.int64) // 32) * 32
             ).tolist()
             tile_origins = sorted({(r, c) for r in row_starts for c in col_starts})
             for row, col in tile_origins:
@@ -700,7 +703,8 @@ def main() -> None:
             x["residual_layout"].get("sparse", False) for x in chosen
         ),
     }
-    Path("kimi_tile_mixed_search_results.json").write_text(json.dumps(result, indent=2))
+    result_stem = f"kimi_tile_mixed_search{RESULT_SUFFIX}"
+    Path(f"{result_stem}_results.json").write_text(json.dumps(result, indent=2))
     lines = [
         "# MORPH — tile-local mixed equation search on real Kimi K3.1 weights",
         "",
@@ -730,7 +734,7 @@ def main() -> None:
     for fmt, count in result["summary"]["selected_scale_formats"].items():
         lines.append(f"| {fmt} | {count} |")
     lines.extend(["", "Detailed per-tile candidates and error metrics are in the JSON artifact.", ""])
-    Path("kimi_tile_mixed_search_results.md").write_text("\n".join(lines))
+    Path(f"{result_stem}_results.md").write_text("\n".join(lines))
     print(json.dumps(result["summary"], indent=2))
 
 
