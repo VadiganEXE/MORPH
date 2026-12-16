@@ -313,7 +313,7 @@ def _fit(
     valid_r2 = 1.0 - float((prediction[valid] - target[valid]).square().mean() / valid_base)
     constants = tuple(float(v) for v in c_best)
     equation = InventedEquation(
-        expression=_render(structure, constants),
+        expression=f"{float(a_best[0]):.6g}*({_render(structure, constants)})+{float(a_best[1]):.6g}",
         structure=structure,
         constants=constants,
         scale=float(a_best[0]),
