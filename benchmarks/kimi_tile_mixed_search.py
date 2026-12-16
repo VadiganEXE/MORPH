@@ -103,13 +103,26 @@ def quantize_residual(
         effective_scales = stored_scales.float()
         scale_bytes = stored_scales.numel() * 2
     elif scale_format == "e8m0":
-        exponent = torch.where(
+        base_exponent = torch.where(
             required_scales > 0,
             torch.ceil(torch.log2(required_scales.clamp_min(1e-30))),
             torch.zeros_like(required_scales),
         ).clamp(-126, 127)
+        exponent_candidates = (
+            base_exponent[:, None]
+            + torch.tensor([-2.0, -1.0, 0.0, 1.0])[None, :]
+        ).clamp(-126, 127)
+        scale_candidates = torch.pow(2.0, exponent_candidates)
+        q_candidates = torch.round(
+            groups[:, None, :] / scale_candidates[:, :, None]
+        ).clamp(-qmax, qmax)
+        reconstruction_candidates = q_candidates * scale_candidates[:, :, None]
+        candidate_errors = (reconstruction_candidates - groups[:, None, :]).square().sum(dim=2)
+        best_indices = candidate_errors.argmin(dim=1)
+        row_indices = torch.arange(groups.shape[0])
+        exponent = exponent_candidates[row_indices, best_indices]
+        effective_scales = scale_candidates[row_indices, best_indices]
         exponent_codes = (exponent.to(torch.int16) + 127).to(torch.uint8)
-        effective_scales = torch.pow(2.0, exponent)
         stored_scales = exponent_codes
         scale_bytes = stored_scales.numel()
     else:
@@ -151,14 +164,25 @@ def quantize_e2m1_residual(residual: torch.Tensor) -> tuple[torch.Tensor, int, d
     flat = residual.float().reshape(-1)
     groups = flat.reshape(-1, 32)
     required_scales = groups.abs().amax(dim=1) / 6.0
-    exponent = torch.where(
+    base_exponent = torch.where(
         required_scales > 0,
         torch.ceil(torch.log2(required_scales.clamp_min(1e-30))),
         torch.zeros_like(required_scales),
     ).clamp(-126, 127)
-    scales = torch.pow(2.0, exponent)
-    normalized = groups / scales[:, None]
-    codes = torch.bucketize(normalized.contiguous(), boundaries)
+    exponent_candidates = (
+        base_exponent[:, None]
+        + torch.tensor([-2.0, -1.0, 0.0, 1.0])[None, :]
+    ).clamp(-126, 127)
+    scale_candidates = torch.pow(2.0, exponent_candidates)
+    normalized_candidates = groups[:, None, :] / scale_candidates[:, :, None]
+    codes_candidates = torch.bucketize(normalized_candidates.contiguous(), boundaries)
+    recon_candidates = codebook[codes_candidates] * scale_candidates[:, :, None]
+    candidate_errors = (recon_candidates - groups[:, None, :]).square().sum(dim=2)
+    best_indices = candidate_errors.argmin(dim=1)
+    row_indices = torch.arange(groups.shape[0])
+    exponent = exponent_candidates[row_indices, best_indices]
+    scales = scale_candidates[row_indices, best_indices]
+    codes = codes_candidates[row_indices, best_indices]
     reconstructed = (codebook[codes] * scales[:, None]).reshape_as(residual)
     raw_codes = pack_signed_codes(codes, 4, 0)
     compressed_codes = zlib.compress(raw_codes, level=9)
