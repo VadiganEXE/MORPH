@@ -282,6 +282,30 @@ def fit_svd(weight: torch.Tensor, rank: int, factors=None) -> tuple[torch.Tensor
     return estimate, rank * (weight.shape[0] + weight.shape[1]) * 2
 
 
+def fit_svd_polynomial_factors(
+    weight: torch.Tensor, rank: int, degree: int, factors=None
+) -> tuple[torch.Tensor, int]:
+    u, singular, vh = factors if factors is not None else torch.linalg.svd(weight, full_matrices=False)
+    n = weight.shape[0]
+    axis = torch.linspace(-1.0, 1.0, n)
+    basis = torch.stack([axis ** power for power in range(degree + 1)], dim=1)
+    left_coefficients = []
+    right_coefficients = []
+    for component in range(rank):
+        root = singular[component].clamp_min(0).sqrt()
+        left = u[:, component] * root
+        right = vh[component, :] * root
+        left_coefficients.append(torch.linalg.lstsq(basis, left[:, None]).solution[:, 0])
+        right_coefficients.append(torch.linalg.lstsq(basis, right[:, None]).solution[:, 0])
+    left_coefficients = torch.stack(left_coefficients, dim=1).to(torch.float16).float()
+    right_coefficients = torch.stack(right_coefficients, dim=1).to(torch.float16).float()
+    left_factors = basis @ left_coefficients
+    right_factors = basis @ right_coefficients
+    approximation = left_factors @ right_factors.T
+    stored_parameters = 2 * rank * (degree + 1)
+    return approximation, stored_parameters * 2
+
+
 def fit_clusters(weight: torch.Tensor, clusters: int) -> tuple[torch.Tensor, int]:
     values = weight.reshape(-1)
     # Deterministic quantile initialization; Lloyd updates are small and bounded.
@@ -422,6 +446,12 @@ def candidates(weight: torch.Tensor) -> list[tuple[str, torch.Tensor, int]]:
     factors = torch.linalg.svd(weight, full_matrices=False)
     for rank in SVD_RANKS:
         found.append((f"svd_rank_{rank}", *fit_svd(weight, rank, factors)))
+    for rank in (2, 4, 8):
+        for degree in (2, 3, 4):
+            found.append((
+                f"svd{rank}_polynomial_factors_degree_{degree}",
+                *fit_svd_polynomial_factors(weight, rank, degree, factors),
+            ))
     for clusters in CLUSTERS:
         found.append((f"value_clusters_{clusters}", *fit_clusters(weight, clusters)))
     greedy, greedy_bytes, greedy_families = fit_greedy_mixed_sequence(weight, max_steps=4)
@@ -558,7 +588,7 @@ def main() -> None:
         "sparse_residual_keep_fractions": [0.125, 0.25, 0.50, 0.75],
         "residual_scale_formats_tested": list(SCALE_FORMATS),
         "residual_code_stream": "bit-packed codes; zlib level 9 used only when smaller than raw packed bytes; native MXFP4 E2M1 also tested",
-        "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting", "greedy_mixed_residual_sequence"],
+        "method_families": ["low_rank_svd", "polynomially_encoded_svd_factors", "row_column_separable", "coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting", "greedy_mixed_residual_sequence"],
         "selection_rule": "smallest actual encoded representation satisfying both <=5% relative weight error and <=5% relative activation output error",
         "activation_test": f"{BATCH} seeded Gaussian input vectors per tile; preliminary operator test, not a calibration corpus",
         "matrices": [],
