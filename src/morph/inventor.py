@@ -423,6 +423,10 @@ def invent_equations(
         if accepted is None:
             break
         _, equation, prediction, encoded_bytes, _, _ = accepted
+        # The stored equation is evaluated in the source dtype. Round its
+        # contribution before forming the residual so residual bytes measure
+        # the representation that will actually be decoded at inference.
+        prediction = prediction.to(dtype=weight.dtype).to(dtype=torch.float64)
         residual -= prediction
         reconstruction += prediction
         equations.append(equation)
