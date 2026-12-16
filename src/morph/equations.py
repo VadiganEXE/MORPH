@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import itertools
 import math
 import time
-from typing import Iterable
+from typing import Callable, Iterable
 
 import torch
 from torch import Tensor, nn
@@ -538,6 +538,8 @@ def fit_equation_cover(
     min_candidate_r2: float = 0.0005,
     min_family_equations: int | None = None,
     residual_zero_tolerance: float | None = None,
+    target_explained_energy: float | None = None,
+    progress_callback: Callable[[dict[str, float | int], Tensor, list[Equation]], None] | None = None,
 ) -> tuple[EquationCoverLinear, EquationCoverReport]:
     """Greedily cover exact representable coordinate patterns, leaving a sparse residual.
 
@@ -561,6 +563,8 @@ def fit_equation_cover(
         raise ValueError("min_family_equations must be positive")
     if residual_zero_tolerance is not None and residual_zero_tolerance < 0.0:
         raise ValueError("residual_zero_tolerance must be non-negative")
+    if target_explained_energy is not None and not 0.0 <= target_explained_energy <= 1.0:
+        raise ValueError("target_explained_energy must be between zero and one")
     if not moduli or any(p < 2 for p in moduli):
         raise ValueError("moduli must contain integers >= 2")
 
@@ -577,9 +581,18 @@ def fit_equation_cover(
     current_family: tuple[int, tuple[int, ...]] | None = None
     selected_support_residues: set[tuple[int, tuple[int, ...], int]] = set()
     target_nnz = math.floor(original.numel() * target_residual_fraction)
+    original_energy = float(original.to(torch.float64).square().sum())
+    original_l2 = math.sqrt(max(original_energy, 1e-300))
+
+    def current_explained_energy() -> float:
+        residual_energy = float(residual.to(torch.float64).square().sum())
+        return max(0.0, min(1.0, 1.0 - residual_energy / max(original_energy, 1e-300)))
 
     for _ in range(max_equations):
-        if int(torch.count_nonzero(residual)) <= target_nnz:
+        if target_explained_energy is not None:
+            if current_explained_energy() >= target_explained_energy:
+                break
+        elif int(torch.count_nonzero(residual)) <= target_nnz:
             break
         candidates, scored = _candidate_equations(
             residual, degree=degree, moduli=moduli, patterns=patterns
@@ -665,6 +678,21 @@ def fit_equation_cover(
             equations, residual = _joint_refit_equations(original, equations)
             residual.masked_fill_(residual.abs() <= residual_zero_tolerance, 0)
             current_family = None
+
+        if progress_callback is not None:
+            residual_energy = float(residual.to(torch.float64).square().sum())
+            progress_callback(
+                {
+                    "equation_count": len(equations),
+                    "equation_parameters": sum(e.coefficients.numel() for e in equations),
+                    "candidate_count": candidate_count,
+                    "residual_nonzero_fraction": float(torch.count_nonzero(residual)) / max(original.numel(), 1),
+                    "residual_l2_fraction": math.sqrt(max(residual_energy, 0.0)) / original_l2,
+                    "explained_energy_fraction": current_explained_energy(),
+                },
+                residual.clone(),
+                list(equations),
+            )
 
     if equations:
         # Greedy subtraction discovers support families, but interleaving
