@@ -143,9 +143,12 @@ def fit_svd_equation_sparse(
     indices, values = _select_sparse_corrections(
         dense_residual, max_relative_error, reference_energy=float(original.square().sum())
     )
+    # Correction deltas use the source dtype so the serialized values and the
+    # values used by the encoder-side reconstruction are identical.
+    stored_values = values.to(dtype=source.dtype).contiguous()
     reconstructed = low_rank + equation_prediction
     if indices.numel():
-        reconstructed.reshape(-1)[indices] += values.to(torch.float64)
+        reconstructed.reshape(-1)[indices] += stored_values.to(torch.float64)
     reconstructed = reconstructed.to(dtype=source.dtype).to(torch.float64)
     relative_error = float(
         torch.linalg.vector_norm(reconstructed - original)
@@ -166,7 +169,6 @@ def fit_svd_equation_sparse(
     encoded_indices = indices.to(index_dtype).contiguous()
     # Store correction deltas in the source tensor dtype. For FP16 weights
     # this halves value bytes; the final decode already rounds to source dtype.
-    stored_values = values.to(dtype=source.dtype).contiguous()
     index_bytes = _tensor_bytes(encoded_indices)
     value_bytes = _tensor_bytes(stored_values)
     sparse_blob = index_bytes + value_bytes
