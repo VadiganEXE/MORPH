@@ -239,7 +239,7 @@ def fit_svd_equation_sparse(
         struct.pack("<I", len(encoded)) + encoded
         for encoded in (encode_equation(eq) for eq in equation_report.equations)
     )
-    # Index + FP32 delta is the actual sparse payload, not a dense residual.
+    # Compact indices + source-dtype deltas are the actual sparse payload.
     if rows * cols <= 2**16:
         index_dtype = torch.uint16
     elif rows * cols < 2**32:
