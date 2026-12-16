@@ -6,6 +6,21 @@ torch.set_num_threads(1)
 
 from morph.inventor import invent_equations
 
+from morph.inventor import _seed_population
+
+
+def test_seed_bank_contains_multiple_equation_families():
+    population = _seed_population(__import__("random").Random(123))
+    assert len(population) > 256
+    roots = {node[0] for node, _ in population}
+    assert {"sin", "cos", "tanh", "mul", "add", "square"} <= roots
+    # Diversity must survive a small configured population, not just exist
+    # somewhere after the caller truncates the seed bank.
+    small = population[:28]
+    small_roots = {node[0] for node, _ in small}
+    assert len(small_roots) >= 4
+
+
 
 def test_invents_unseen_sinusoidal_equation_and_reduces_residual():
     rows, cols = 32, 40
