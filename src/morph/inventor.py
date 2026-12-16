@@ -13,6 +13,7 @@ import math
 import random
 import struct
 import time
+import zlib
 from typing import Any
 
 import torch
@@ -49,8 +50,11 @@ class InventorReport:
     residual: Tensor
     equation_bytes: int
     residual_bytes: int
+    residual_compressed_bytes: int
     original_bytes: int
+    original_compressed_bytes: int
     represented_bytes: int
+    represented_compressed_bytes: int
     relative_error: float
     train_seconds: float
     candidate_count: int
@@ -59,6 +63,10 @@ class InventorReport:
     @property
     def storage_ratio(self) -> float:
         return self.original_bytes / max(self.represented_bytes, 1)
+
+    @property
+    def storage_ratio_vs_zlib(self) -> float:
+        return self.original_compressed_bytes / max(self.represented_compressed_bytes, 1)
 
 
 def _count(node: Expr) -> int:
@@ -316,7 +324,8 @@ def invent_equations(
     if max_equations < 1 or population_size < 8 or generations < 1:
         raise ValueError("max_equations/generations must be positive and population_size >= 8")
     started = time.perf_counter()
-    original = weight.detach().to(device="cpu", dtype=torch.float64).contiguous()
+    source = weight.detach().to(device="cpu").contiguous()
+    original = source.to(dtype=torch.float64)
     shape = tuple(original.shape)
     xy = _coordinate_grid(shape, torch.float64)
     target0 = original.reshape(-1)
@@ -399,8 +408,11 @@ def invent_equations(
     residual_cast = residual.to(dtype=weight.dtype)
     decoded_residual = residual_cast.to(dtype=torch.float64)
     residual_bytes = residual_cast.numel() * source_element_bytes
+    residual_compressed_bytes = len(zlib.compress(bytes(residual_cast.contiguous().untyped_storage()), level=9))
+    original_compressed_bytes = len(zlib.compress(bytes(source.untyped_storage()), level=9))
     equation_bytes += 4  # uint32 equation-count header
     represented_bytes = equation_bytes + residual_bytes
+    represented_compressed_bytes = equation_bytes + residual_compressed_bytes
     relative_error = float(torch.linalg.vector_norm((reconstruction + decoded_residual).reshape(shape) - original) /
                            torch.linalg.vector_norm(original).clamp_min(1e-30))
     validation_error = math.sqrt(float(decoded_residual[valid].square().sum()) /
@@ -412,8 +424,11 @@ def invent_equations(
         residual=residual_cast.reshape(shape),
         equation_bytes=equation_bytes,
         residual_bytes=residual_bytes,
+        residual_compressed_bytes=residual_compressed_bytes,
         original_bytes=weight.numel() * source_element_bytes,
+        original_compressed_bytes=original_compressed_bytes,
         represented_bytes=represented_bytes,
+        represented_compressed_bytes=represented_compressed_bytes,
         relative_error=relative_error,
         train_seconds=time.perf_counter() - started,
         candidate_count=candidate_count,
