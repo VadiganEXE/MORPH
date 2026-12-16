@@ -30,6 +30,7 @@ from kimi_tile_mixed_search import (
     fit_additive,
     fit_dct_sparse,
     quantize_e2m1_residual,
+    quantize_residual,
 )
 
 
@@ -127,29 +128,35 @@ def evaluate_tile(
     evaluated = []
     for name, base, base_bytes in candidates:
         residual = tile - base
-        residual_hat, residual_bytes, layout = quantize_e2m1_residual(residual)
-        reconstructed = base + residual_hat
-        weight_error = float((reconstructed - tile).norm()) / norm
-        output_error = output_relative_error(x, tile, reconstructed)
-        encoded_bytes = 24 + base_bytes + residual_bytes
-        native_bytes = tile.numel() // 2 + tile.numel() // 32
-        evaluated.append({
-            "method": name,
-            "base_bytes": base_bytes,
-            "residual_bytes": residual_bytes,
-            "encoded_bytes": encoded_bytes,
-            "native_mxfp4_bytes": native_bytes,
-            "ratio_vs_native_mxfp4": native_bytes / encoded_bytes,
-            "relative_weight_error": weight_error,
-            "relative_activation_output_error": output_error,
-            "estimated_base_macs": estimate_base_macs(name, tile.shape[0]),
-            "estimated_total_macs_including_dense_residual": tile.numel() + estimate_base_macs(name, tile.shape[0]),
-            "estimated_compute_ratio_vs_dense": (
-                tile.numel() + estimate_base_macs(name, tile.shape[0])
-            ) / tile.numel(),
-            "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and output_error <= ERROR_LIMIT,
-            "residual_layout": layout,
-        })
+        quantized_options = [
+            ("e2m1", *quantize_e2m1_residual(residual)),
+            ("signed_2bit_e8m0", *quantize_residual(residual, 2, "e8m0")),
+            ("signed_3bit_e8m0", *quantize_residual(residual, 3, "e8m0")),
+        ]
+        for quantizer_name, residual_hat, residual_bytes, layout in quantized_options:
+            reconstructed = base + residual_hat
+            weight_error = float((reconstructed - tile).norm()) / norm
+            output_error = output_relative_error(x, tile, reconstructed)
+            encoded_bytes = 24 + base_bytes + residual_bytes
+            native_bytes = tile.numel() // 2 + tile.numel() // 32
+            evaluated.append({
+                "method": name,
+                "residual_quantizer": quantizer_name,
+                "base_bytes": base_bytes,
+                "residual_bytes": residual_bytes,
+                "encoded_bytes": encoded_bytes,
+                "native_mxfp4_bytes": native_bytes,
+                "ratio_vs_native_mxfp4": native_bytes / encoded_bytes,
+                "relative_weight_error": weight_error,
+                "relative_activation_output_error": output_error,
+                "estimated_base_macs": estimate_base_macs(name, tile.shape[0]),
+                "estimated_total_macs_including_dense_residual": tile.numel() + estimate_base_macs(name, tile.shape[0]),
+                "estimated_compute_ratio_vs_dense": (
+                    tile.numel() + estimate_base_macs(name, tile.shape[0])
+                ) / tile.numel(),
+                "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and output_error <= ERROR_LIMIT,
+                "residual_layout": layout,
+            })
     valid = [item for item in evaluated if item["meets_95pct_accuracy"]]
     if not valid:
         return min(
@@ -173,7 +180,7 @@ def main() -> None:
         "tile_size": TILE,
         "coverage": "every tile in each full source matrix; no tile sampling",
         "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "coordinate_polynomial_degree_4", "coordinate_polynomial_degree_5", "svd2_polynomial_factors_degree_2", "svd2_polynomial_factors_degree_3", "svd2_polynomial_factors_degree_4", "svd4_polynomial_factors_degree_2", "row_column_additive", "piecewise_polynomial_grid_2_degree_1", "piecewise_polynomial_grid_2_degree_2", "dct_sparse_0.01", "dct_sparse_0.02", "dct_sparse_0.05", "dct_sparse_0.10", "polynomial_degree_1_then_dct_0.01", "polynomial_degree_1_then_dct_0.02", "polynomial_degree_1_then_dct_0.05", "polynomial_degree_1_then_dct_0.10"],
-        "residual_format": "E2M1 4-bit codes + E8M0 group-of-32 scales; zlib level 9 only when smaller",
+        "residual_format": "Compare E2M1 4-bit codes and signed 2-bit/3-bit codes; E8M0 group-of-32 scales; zlib level 9 only when smaller",
         "error_limit": ERROR_LIMIT,
         "activation_test": f"{BATCH} seeded Gaussian vectors per tile; synthetic activation distribution, not model-captured activations",
         "matrices": [],
