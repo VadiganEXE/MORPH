@@ -153,7 +153,8 @@ def main() -> None:
                 "ratio_vs_native_16bit": len(source_raw) / len(payload),
                 "ratio_vs_native_zlib": len(source_z) / len(packed_z),
                 "pass": (
-                    weight_error <= ERROR_LIMIT
+                    rank > 0
+                    and weight_error <= ERROR_LIMIT
                     and output_error <= ERROR_LIMIT
                     and len(packed_z) < len(source_z)
                 ),
