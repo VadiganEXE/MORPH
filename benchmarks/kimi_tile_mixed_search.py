@@ -118,13 +118,22 @@ def quantize_residual(
     compressed_codes = zlib.compress(raw_codes, level=9)
     entropy_coded = len(compressed_codes) < len(raw_codes)
     code_bytes = len(compressed_codes) if entropy_coded else len(raw_codes)
+    raw_scale_payload = (
+        bytes(stored_scales.contiguous().view(torch.uint8).tolist())
+        if scale_format == "fp16" else bytes(stored_scales.tolist())
+    )
+    compressed_scales = zlib.compress(raw_scale_payload, level=9)
+    scale_entropy_coded = len(compressed_scales) < len(raw_scale_payload)
+    scale_bytes = len(compressed_scales) if scale_entropy_coded else len(raw_scale_payload)
     return reconstructed, code_bytes + scale_bytes, {
         "scale_groups": stored_scales.numel(),
         "code_bytes": code_bytes,
         "raw_code_bytes": len(raw_codes),
         "scale_bytes": scale_bytes,
+        "raw_scale_bytes": len(raw_scale_payload),
         "scale_format": scale_format,
         "entropy_coded": entropy_coded,
+        "scale_entropy_coded": scale_entropy_coded,
     }
 
 
@@ -151,13 +160,18 @@ def quantize_e2m1_residual(residual: torch.Tensor) -> tuple[torch.Tensor, int, d
     compressed_codes = zlib.compress(raw_codes, level=9)
     code_entropy_coded = len(compressed_codes) < len(raw_codes)
     code_bytes = len(compressed_codes) if code_entropy_coded else len(raw_codes)
-    scale_bytes = exponent.numel()
+    raw_scale_payload = bytes((exponent.to(torch.int16) + 127).to(torch.uint8).tolist())
+    compressed_scales = zlib.compress(raw_scale_payload, level=9)
+    scale_entropy_coded = len(compressed_scales) < len(raw_scale_payload)
+    scale_bytes = len(compressed_scales) if scale_entropy_coded else len(raw_scale_payload)
     return reconstructed, code_bytes + scale_bytes, {
         "format": "e2m1_mxfp4",
         "scale_format": "e8m0",
         "code_bytes": code_bytes,
         "raw_code_bytes": len(raw_codes),
         "scale_bytes": scale_bytes,
+        "raw_scale_bytes": len(raw_scale_payload),
+        "scale_entropy_coded": scale_entropy_coded,
         "entropy_coded": code_entropy_coded,
     }
 
@@ -208,6 +222,13 @@ def quantize_sparse_residual(
         compressed_indices = zlib.compress(raw_indices, level=9)
         index_bytes = min(len(raw_indices), len(compressed_indices))
         index_entropy_coded = len(compressed_indices) < len(raw_indices)
+    raw_scale_payload = (
+        bytes(stored_scales.contiguous().view(torch.uint8).tolist())
+        if scale_format == "fp16" else bytes(stored_scales.tolist())
+    )
+    compressed_scales = zlib.compress(raw_scale_payload, level=9)
+    scale_entropy_coded = len(compressed_scales) < len(raw_scale_payload)
+    scale_bytes = len(compressed_scales) if scale_entropy_coded else len(raw_scale_payload)
     total_bytes = code_bytes + index_bytes + scale_bytes
     return reconstructed, total_bytes, {
         "sparse": True,
@@ -218,7 +239,9 @@ def quantize_sparse_residual(
         "code_entropy_coded": code_entropy_coded,
         "index_bytes": index_bytes,
         "scale_bytes": scale_bytes,
+        "raw_scale_bytes": len(raw_scale_payload),
         "scale_format": scale_format,
+        "scale_entropy_coded": scale_entropy_coded,
         "index_entropy_coded": index_entropy_coded,
     }
 
