@@ -1384,11 +1384,19 @@ def main() -> None:
                     best = candidate
 
     residual_matrix = torch.stack(tile_raw_residuals).reshape(count, -1).float()
-    equation_basis, equation_metadata, equation_gains, equation_candidate_count = (
-        discover_shared_equations(residual_matrix, max_equations=32, top_candidates=128)
+    equation_metadata, equation_coefficients, equation_gains, equation_candidate_count = (
+        discover_global_coordinate_equations(
+            residual_matrix,
+            rows,
+            cols,
+            rows // TILE,
+            cols // TILE,
+            max_equations=32,
+            top_candidates=128,
+        )
     )
     print(json.dumps({
-        "stage": "symbolic_equation_discovery",
+        "stage": "global_coordinate_equation_discovery",
         "candidate_count": equation_candidate_count,
         "equations_selected": len(equation_metadata),
         "selected_equations": equation_metadata,
@@ -1397,10 +1405,9 @@ def main() -> None:
     for equation_count in (1, 2, 4, 8, 16, 32):
         if equation_count > len(equation_metadata):
             continue
-        symbolic_candidate = evaluate_shared_equation_checkpoint(
-            equation_basis[:equation_count],
+        symbolic_candidate = evaluate_global_equation_checkpoint(
             equation_metadata[:equation_count],
-            residual_matrix,
+            equation_coefficients[:, :equation_count],
             tile_local_bases,
             tile_raw_residuals,
             tile_residuals,
@@ -1414,7 +1421,7 @@ def main() -> None:
         symbolic_candidate["equation_candidate_count"] = equation_candidate_count
         symbolic_candidate["equation_validation_gains"] = equation_gains[:equation_count]
         print(json.dumps({
-            "stage": "symbolic_equation_trial",
+            "stage": "global_coordinate_equation_trial",
             "equations": equation_count,
             "weight_error": symbolic_candidate["weight_error"],
             "activation_error": symbolic_candidate["activation_error"],
