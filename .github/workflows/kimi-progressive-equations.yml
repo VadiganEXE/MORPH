@@ -13,6 +13,7 @@ on:
       - "benchmarks/kimi_progressive_kron.py"
       - "benchmarks/kimi_progressive_dct.py"
       - "benchmarks/kimi_progressive_haar.py"
+      - "benchmarks/kimi_progressive_dct_quant.py"
       - ".github/workflows/kimi-progressive-equations.yml"
 
 jobs:
@@ -49,6 +50,10 @@ jobs:
         env:
           HF_HUB_ENABLE_HF_TRANSFER: "0"
         run: PYTHONPATH=src:benchmarks python benchmarks/kimi_progressive_haar.py
+      - name: Benchmark MXFP4-quantized DCT equations on ten real Kimi tiles
+        env:
+          HF_HUB_ENABLE_HF_TRANSFER: "0"
+        run: PYTHONPATH=src:benchmarks python benchmarks/kimi_progressive_dct_quant.py
       - uses: actions/upload-artifact@v4
         with:
           name: kimi-progressive-equation-results
@@ -63,4 +68,6 @@ jobs:
             kimi_progressive_dct_results.md
             kimi_progressive_haar_results.json
             kimi_progressive_haar_results.md
+            kimi_progressive_dct_quant_results.json
+            kimi_progressive_dct_quant_results.md
           if-no-files-found: error
