@@ -435,7 +435,7 @@ def main() -> None:
         + "\n".join(f"- **{k}:** {v}" for k, v in summary.items() if k not in ("dataset", "matrix"))
         + "\n"
     )
-    print(json.dumps({"stage": "complete", **summary}, flush=True))
+    print(json.dumps({"stage": "complete", **summary}), flush=True)
 
 
 if __name__ == "__main__":
