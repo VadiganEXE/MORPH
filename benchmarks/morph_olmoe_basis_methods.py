@@ -111,9 +111,10 @@ def randomized_svd(a,k,seed=SEED):
     Q,_=np.linalg.qr(y,mode="reduced")
     b=Q.T@a
     ub,s,vh=np.linalg.svd(b,full_matrices=False)
-    coeff=(Q@ub[:,:k])*s[:k][None,:]
+    left=Q@ub[:,:k]
+    singular=s[:k]
     basis=vh[:k,:]
-    return coeff.astype(np.float16),basis.astype(np.float16)
+    return left.astype(np.float16),singular.astype(np.float16),basis.astype(np.float16)
 
 def activate(w,x):
     return x@np.asarray(w,dtype=np.float32).T
@@ -132,18 +133,18 @@ def method_zero(w,x,base_native,base_shuf):
 def method_svd(w,x,base_native,base_shuf,k):
     t=time.perf_counter()
     wf=w.astype(np.float32)
-    coeff,basis=randomized_svd(wf,k)
-    eq=coeff.astype(np.float32)@basis.astype(np.float32)
+    left,singular,basis=randomized_svd(wf,k)
+    eq=(left.astype(np.float32)*singular.astype(np.float32)[None,:])@basis.astype(np.float32)
     delta=wf-eq
     tol=choose_tol(delta,wf)
     r,hit=residual_encode(delta,tol)
-    blob=compress({"coefficients":coeff,"basis":basis,"residual":r},
+    blob=compress({"left_vectors":left,"singular_values":singular,"basis":basis,"residual":r},
       {"method":"svd-row-basis","k":k,"tol":tol,"shape":list(w.shape),"equation":"coefficients @ basis","residual_mode":"delta","marker":"+0=hit, nonzero/-0=miss"})
     stored=decode_artifact(blob)
-    decoded_eq=stored["coefficients"].astype(np.float32)@stored["basis"].astype(np.float32)
+    decoded_eq=(stored["left_vectors"].astype(np.float32)*stored["singular_values"].astype(np.float32)[None,:])@stored["basis"].astype(np.float32)
     decoded=residual_decode(stored["residual"],decoded_eq)
     y0=activate(wf,x); y1=activate(decoded,x)
-    return report(f"M2_svd_k{k}",blob,wf,decoded,y0,y1,hit,t,extra={"basis_bytes":coeff.nbytes+basis.nbytes})
+    return report(f"M2_svd_k{k}",blob,wf,decoded,y0,y1,hit,t,extra={"basis_bytes":left.nbytes+singular.nbytes+basis.nbytes})
 
 def method_cross_expert(index,x,base_native,base_shuf):
     t=time.perf_counter()
