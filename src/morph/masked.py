@@ -195,6 +195,8 @@ def fit_masked_svd_equation(
         raise ValueError("weight must be a floating-point 2-D matrix")
     if not 0 <= max_relative_error < 1:
         raise ValueError("max_relative_error must be in [0, 1)")
+    if max_equations < 0:
+        raise ValueError("max_equations must be non-negative")
     rows, cols = weight.shape
     if not 1 <= rank <= min(rows, cols):
         raise ValueError("rank outside matrix dimensions")
@@ -205,13 +207,18 @@ def fit_masked_svd_equation(
     u, s, vh = u0[:, :rank].float().contiguous(), s0[:rank].float().contiguous(), vh0[:rank].float().contiguous()
     low_rank = (u.double() * s.double()) @ vh.double()
     post_svd = original - low_rank
-    found = invent_equations(
-        post_svd.float(), max_equations=max_equations,
-        population_size=population_size, generations=generations,
-        optimization_steps=optimization_steps,
-        min_validation_r2=min_validation_r2, max_relative_error=max_relative_error, seed=seed,
-    )
-    eq = tuple(found.equations)
+    if max_equations:
+        found = invent_equations(
+            post_svd.float(), max_equations=max_equations,
+            population_size=population_size, generations=generations,
+            optimization_steps=optimization_steps,
+            min_validation_r2=min_validation_r2, max_relative_error=max_relative_error, seed=seed,
+        )
+        eq = tuple(found.equations)
+        candidate_count = found.candidate_count
+    else:
+        eq = ()
+        candidate_count = 0
     base = low_rank + _equation_sum(eq, (rows, cols))
     error = original - base
     epsilon = _choose_epsilon(error, original, max_relative_error)
@@ -253,5 +260,5 @@ def fit_masked_svd_equation(
         svd_bytes=len(svd_blob), mask_bytes=len(mask_blob), override_value_bytes=len(value_blob),
         payload_bytes=len(payload), compressed_payload_bytes=len(zlib.compress(payload, 9)),
         original_bytes=len(original_blob), original_compressed_bytes=len(zlib.compress(original_blob, 9)),
-        candidate_count=found.candidate_count, search_seconds=time.perf_counter() - started, payload=payload,
+        candidate_count=candidate_count, search_seconds=time.perf_counter() - started, payload=payload,
     )
