@@ -321,7 +321,14 @@ def quantize_sparse_residual(
     }
 
 
+_POLY_FEATURE_CACHE: dict[tuple[int, int], torch.Tensor] = {}
+
+
 def poly_features(n: int, degree: int) -> torch.Tensor:
+    key = (n, degree)
+    cached = _POLY_FEATURE_CACHE.get(key)
+    if cached is not None:
+        return cached
     axis = torch.linspace(-1.0, 1.0, n)
     y, x = torch.meshgrid(axis, axis, indexing="ij")
     terms = []
@@ -329,7 +336,9 @@ def poly_features(n: int, degree: int) -> torch.Tensor:
         for py in range(total + 1):
             px = total - py
             terms.append((x ** px) * (y ** py))
-    return torch.stack([t.reshape(-1) for t in terms], dim=1)
+    features = torch.stack([t.reshape(-1) for t in terms], dim=1)
+    _POLY_FEATURE_CACHE[key] = features
+    return features
 
 
 def fit_poly(weight: torch.Tensor, degree: int) -> tuple[torch.Tensor, int]:
