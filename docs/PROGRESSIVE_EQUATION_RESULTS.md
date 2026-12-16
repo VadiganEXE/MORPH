@@ -111,3 +111,13 @@ limit at every checkpoint on all ten tiles:
 This is a useful size/error curve, but no checkpoint simultaneously meets the
 5% error requirement and beats native MXFP4. The next test uses signed linear
 int4 coefficient quantization instead of E2M1.
+
+## Native MXFP4 entropy check
+
+On the same ten real matrices, the mean E2M1 symbol entropy was 3.760 bits
+per weight and the E8M0 scale entropy was 0.713 bits per scale (one scale per
+32 weights). The independent-symbol estimate is about 3.782 bits per weight.
+Lossless zlib reduced 5,849,088 native bytes to about 5,260,853 bytes per
+matrix on average, only about 1.11×. This is consistent with the poor results
+from low-rank and fixed-basis equations: these tiles do not show enough
+redundancy for orders-of-magnitude lossless compression.
