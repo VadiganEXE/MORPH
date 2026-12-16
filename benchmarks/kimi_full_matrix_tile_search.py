@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from kimi_tile_mixed_search import (
 
 
 DEGREES = (1, 2, 3, 4, 5)
+RESULT_SUFFIX = os.environ.get("MORPH_FULL_RESULT_SUFFIX", "")
 BATCH = 32
 SEED = 20261215
 
@@ -289,11 +291,12 @@ def main() -> None:
         "selected_methods": dict(Counter(tile["method"] for tile in all_tiles)),
         "selected_residual_quantizers": dict(Counter(tile["residual_quantizer"] for tile in all_tiles)),
     }
-    Path("kimi_full_matrix_tile_results.json").write_text(json.dumps(result, indent=2))
+    result_stem = f"kimi_full_matrix_tile_results{RESULT_SUFFIX}"
+    Path(f"{result_stem}.json").write_text(json.dumps(result, indent=2))
     lines = [
         "# MORPH — full-matrix tiled polynomial + MXFP4 residual validation",
         "",
-        f"All {len(all_tiles):,} 64×64 tiles across {len(result['matrices'])} complete Kimi expert matrices were tested.",
+        f"All {len(all_tiles):,} {TILE}×{TILE} tiles across {len(result['matrices'])} complete Kimi expert matrices were tested.",
         "",
         "| Metric | Result |",
         "|---|---:|",
@@ -321,7 +324,7 @@ def main() -> None:
     for quantizer, count in result["summary"]["selected_residual_quantizers"].items():
         lines.append(f"| {quantizer} | {count:,} |")
     lines.extend(["", "Per-tile results are in the JSON artifact.", ""])
-    Path("kimi_full_matrix_tile_results.md").write_text("\n".join(lines))
+    Path(f"{result_stem}.md").write_text("\n".join(lines))
     print(json.dumps(result["summary"], indent=2))
 
 
