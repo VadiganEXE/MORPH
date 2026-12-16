@@ -157,7 +157,10 @@ def fit_clusters(weight: torch.Tensor, clusters: int) -> tuple[torch.Tensor, int
     stored_centers = centers.to(torch.float16).float()
     estimate = stored_centers[assignment].reshape_as(weight)
     label_bits = math.ceil(math.log2(clusters))
-    metadata = clusters * 2 + packed_bytes(values.numel(), label_bits)
+    labels = pack_signed_codes(assignment, label_bits, 0)
+    packed_labels = zlib.compress(labels, level=9)
+    label_bytes = min(len(labels), len(packed_labels))
+    metadata = clusters * 2 + label_bytes
     return estimate, metadata
 
 
@@ -191,7 +194,10 @@ def fit_vector_clusters(weight: torch.Tensor, clusters: int, axis: str) -> tuple
     if axis == "column":
         approximation = approximation.T
     label_bits = math.ceil(math.log2(clusters))
-    stored = codebook.numel() * 2 + packed_bytes(count, label_bits)
+    labels = pack_signed_codes(assignment, label_bits, 0)
+    packed_labels = zlib.compress(labels, level=9)
+    label_bytes = min(len(labels), len(packed_labels))
+    stored = codebook.numel() * 2 + label_bytes
     return approximation, stored
 
 
@@ -211,8 +217,12 @@ def fit_dct_sparse(weight: torch.Tensor, fraction: float) -> tuple[torch.Tensor,
     sparse = torch.zeros_like(flat)
     sparse[indices] = selected
     approximation = basis.T @ sparse.reshape(n, n) @ basis
-    # One support bit per coefficient plus FP16 coefficient values.
-    stored = packed_bytes(flat.numel(), 1) + keep * 2
+    # Entropy-code the support bitmap when its runs are compressible.
+    support = torch.zeros(flat.numel(), dtype=torch.uint8)
+    support[indices] = 1
+    raw_support = pack_signed_codes(support, 1, 0)
+    compressed_support = zlib.compress(raw_support, level=9)
+    stored = min(len(raw_support), len(compressed_support)) + keep * 2
     return approximation, stored
 
 
