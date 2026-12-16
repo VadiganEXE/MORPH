@@ -72,14 +72,16 @@ def poly_features(n: int, degree: int) -> torch.Tensor:
 def fit_poly(weight: torch.Tensor, degree: int) -> tuple[torch.Tensor, int]:
     features = poly_features(weight.shape[0], degree)
     coeff = torch.linalg.lstsq(features, weight.reshape(-1, 1)).solution
-    estimate = (features @ coeff).reshape_as(weight)
-    return estimate, coeff.numel() * 2
+    stored_coeff = coeff.to(torch.float16)
+    estimate = (features @ stored_coeff.float()).reshape_as(weight)
+    return estimate, stored_coeff.numel() * 2
 
 
 def fit_additive(weight: torch.Tensor) -> tuple[torch.Tensor, int]:
-    row = weight.mean(dim=1)
-    col = weight.mean(dim=0) - weight.mean()
-    estimate = row[:, None] + col[None, :] + weight.mean()
+    mean = weight.mean().to(torch.float16).float()
+    row = (weight.mean(dim=1) - mean).to(torch.float16).float()
+    col = (weight.mean(dim=0) - mean).to(torch.float16).float()
+    estimate = row[:, None] + col[None, :] + mean
     return estimate, (row.numel() + col.numel() + 1) * 2
 
 
@@ -109,7 +111,8 @@ def fit_clusters(weight: torch.Tensor, clusters: int) -> tuple[torch.Tensor, int
             break
         centers = updated
     assignment = (values[:, None] - centers[None, :]).abs().argmin(dim=1)
-    estimate = centers[assignment].reshape_as(weight)
+    stored_centers = centers.to(torch.float16).float()
+    estimate = stored_centers[assignment].reshape_as(weight)
     label_bits = math.ceil(math.log2(clusters))
     metadata = clusters * 2 + packed_bytes(values.numel(), label_bits)
     return estimate, metadata
@@ -140,6 +143,7 @@ def fit_vector_clusters(weight: torch.Tensor, clusters: int, axis: str) -> tuple
             break
         codebook = updated
     assignment = torch.cdist(vectors, codebook).argmin(dim=1)
+    codebook = codebook.to(torch.float16).float()
     approximation = codebook[assignment]
     if axis == "column":
         approximation = approximation.T
