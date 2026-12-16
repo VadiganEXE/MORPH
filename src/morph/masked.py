@@ -156,10 +156,13 @@ def decode_masked(payload: bytes) -> Tensor:
         pos += size
     if pos != len(eq_blob):
         raise ValueError("unexpected equation bytes")
-    expected = (rows * rank + rank + rank * cols) * 4
+    # SVD factors are stored as FP16. The encoder reconstructs from these
+    # exact stored factors before calculating overrides, so factor rounding
+    # is included in the global error budget rather than hidden.
+    expected = (rows * rank + rank + rank * cols) * 2
     if len(svd_blob) != expected:
         raise ValueError("invalid SVD section size")
-    factors = torch.frombuffer(bytearray(svd_blob), dtype=torch.float32).clone()
+    factors = torch.frombuffer(bytearray(svd_blob), dtype=torch.float16).clone()
     p = 0
     u = factors[p:p + rows * rank].reshape(rows, rank); p += rows * rank
     s = factors[p:p + rank]; p += rank
@@ -204,7 +207,11 @@ def fit_masked_svd_equation(
     source = weight.detach().cpu().contiguous()
     original = source.double()
     u0, s0, vh0 = torch.linalg.svd(original, full_matrices=False)
-    u, s, vh = u0[:, :rank].float().contiguous(), s0[:rank].float().contiguous(), vh0[:rank].float().contiguous()
+    u = u0[:, :rank].half().contiguous()
+    s = s0[:rank].half().contiguous()
+    vh = vh0[:rank].half().contiguous()
+    # Build from the quantized-on-disk FP16 factors. Any precision loss is
+    # corrected by the same explicit override/error-budget mechanism.
     low_rank = (u.double() * s.double()) @ vh.double()
     post_svd = original - low_rank
     if max_equations:
