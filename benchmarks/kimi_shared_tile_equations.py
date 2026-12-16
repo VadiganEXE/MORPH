@@ -195,10 +195,13 @@ def main() -> None:
     # an independent zlib header for every tile.
     residual_stream = b"".join(tile_residuals)
     residual_z = zlib.compress(residual_stream, level=9)
-    local_coeff_payload = b"".join([
-        bytes(tile_degrees),
-        tile_coeffs.contiguous().view(torch.uint8).numpy().tobytes(),
-    ])
+    local_coeff_chunks = [bytes(tile_degrees)]
+    for index, degree in enumerate(tile_degrees):
+        terms = (degree + 1) * (degree + 2) // 2
+        local_coeff_chunks.append(
+            tile_coeffs[index, :terms].to(torch.float16).contiguous().view(torch.uint8).numpy().tobytes()
+        )
+    local_coeff_payload = b"".join(local_coeff_chunks)
     local_coeff_z = zlib.compress(local_coeff_payload, level=9)
 
     # Select the smallest shared-equation degree that still preserves the full
