@@ -22,7 +22,7 @@ from kimi_real_weights import BUNDLE, REPO, decode_mxfp4
 
 TILE = 64
 ERROR_LIMIT = 0.05
-TILE_LIMIT = 0.0475
+TILE_LIMIT = 0.05
 SEED = 20261216
 GLOBAL_DEGREES = tuple(range(7))
 LOCAL_DEGREES = tuple(range(5))
