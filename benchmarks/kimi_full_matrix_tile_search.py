@@ -144,6 +144,7 @@ def evaluate_tile(
         residual = tile - base
         quantized_options = [
             ("e2m1", *quantize_e2m1_residual(residual)),
+            ("signed_1bit_e8m0", *quantize_residual(residual, 1, "e8m0")),
             ("signed_2bit_e8m0", *quantize_residual(residual, 2, "e8m0")),
             ("signed_3bit_e8m0", *quantize_residual(residual, 3, "e8m0")),
         ]
@@ -194,7 +195,7 @@ def main() -> None:
         "tile_size": TILE,
         "coverage": "every tile in each full source matrix; no tile sampling",
         "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "coordinate_polynomial_degree_4", "coordinate_polynomial_degree_5", "svd2_polynomial_factors_degree_2", "svd2_polynomial_factors_degree_3", "svd2_polynomial_factors_degree_4", "svd4_polynomial_factors_degree_2", "row_column_additive", "piecewise_polynomial_grid_2_degree_1", "piecewise_polynomial_grid_2_degree_2", "dct_sparse_0.01", "dct_sparse_0.02", "dct_sparse_0.05", "dct_sparse_0.10", "polynomial_degree_1_then_dct_0.01", "polynomial_degree_1_then_dct_0.02", "polynomial_degree_1_then_dct_0.05", "polynomial_degree_1_then_dct_0.10"],
-        "residual_format": "Compare E2M1 4-bit codes and signed 2-bit/3-bit codes; E8M0 group-of-32 scales; zlib level 9 only when smaller",
+        "residual_format": "Compare E2M1 4-bit codes and signed 1-bit/2-bit/3-bit codes; E8M0 group-of-32 scales; zlib level 9 only when smaller",
         "error_limit": ERROR_LIMIT,
         "activation_test": f"{BATCH} seeded Gaussian vectors per tile; synthetic activation distribution, not model-captured activations",
         "matrices": [],
