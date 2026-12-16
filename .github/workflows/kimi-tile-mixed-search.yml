@@ -23,7 +23,7 @@ jobs:
       - name: Benchmark mixed equation search on real Kimi tiles
         env:
           HF_HUB_ENABLE_HF_TRANSFER: "0"
-        run: PYTHONPATH=benchmarks python benchmarks/kimi_tile_mixed_search.py
+        run: PYTHONPATH=src:benchmarks python benchmarks/kimi_tile_mixed_search.py
       - uses: actions/upload-artifact@v4
         with:
           name: kimi-tile-mixed-search
