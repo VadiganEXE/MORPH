@@ -1,0 +1,35 @@
+name: MORPH exact equation-residual pipeline on OLMoE
+
+on:
+  push:
+    branches: [morph/equation-vector-validation]
+    paths:
+      - "benchmarks/morph_olmoe_exact_pipeline.py"
+      - ".github/workflows/morph-olmoe-exact-pipeline.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  olmoe-real-weight-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - run: python -m pip install numpy safetensors huggingface_hub hf_xet zstandard
+      - name: Run exact in-place zeroed residual pipeline on real OLMoE FP16 weights
+        env:
+          HF_HUB_ENABLE_HF_TRANSFER: "0"
+        run: python benchmarks/morph_olmoe_exact_pipeline.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: morph-olmoe-exact-pipeline-results
+          path: morph_olmoe_exact_pipeline_results.json
+          if-no-files-found: warn
