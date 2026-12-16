@@ -10,6 +10,7 @@ on:
       - "benchmarks/kimi_masked.py"
       - ".github/workflows/kimi-masked.yml"
 
+ # Runs the packed-mask decoder against a real MXFP4 source tile.
 jobs:
   kimi-masked:
     runs-on: ubuntu-latest
