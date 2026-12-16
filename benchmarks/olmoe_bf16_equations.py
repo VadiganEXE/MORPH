@@ -155,12 +155,12 @@ def main() -> None:
                 "pass": (
                     weight_error <= ERROR_LIMIT
                     and output_error <= ERROR_LIMIT
-                    and len(payload) < len(source_raw)
+                    and len(packed_z) < len(source_z)
                 ),
             }
             trials.append(result)
             print(json.dumps({"stage": "trial", **result}), flush=True)
-            if result["pass"] and (best is None or len(payload) < best["payload_bytes"]):
+            if result["pass"] and (best is None or len(packed_z) < best["payload_zlib_bytes"]):
                 best = result
     summary = {
         "dataset": REPO,
