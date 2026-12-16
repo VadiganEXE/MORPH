@@ -30,6 +30,13 @@ def main() -> None:
             + bytes(scales[:TILE, : TILE // 32].contiguous().untyped_storage())
         )
     native_zlib = len(zlib.compress(native, 9))
+    svd_only = fit_masked_svd_equation(
+        weight,
+        rank=8,
+        max_relative_error=0.01,
+        max_equations=0,
+        seed=20261216,
+    )
     report = fit_masked_svd_equation(
         weight,
         rank=8,
@@ -42,10 +49,16 @@ def main() -> None:
         seed=20261216,
     )
     decoded_payload = report.decode()
+    svd_only_decoded = svd_only.decode()
     generator = torch.Generator(device="cpu").manual_seed(20261216)
     probe = torch.randn((256, TILE), generator=generator, dtype=torch.float32)
     reference_output = weight.float() @ probe.T
     reconstructed_output = decoded_payload.float() @ probe.T
+    svd_only_output = svd_only_decoded.float() @ probe.T
+    svd_only_activation_relative_error = float(
+        torch.linalg.vector_norm(svd_only_output - reference_output)
+        / torch.linalg.vector_norm(reference_output).clamp_min(1e-30)
+    )
     activation_relative_error = float(
         torch.linalg.vector_norm(reconstructed_output - reference_output)
         / torch.linalg.vector_norm(reference_output).clamp_min(1e-30)
@@ -60,6 +73,19 @@ def main() -> None:
         "projection": PROJECTION,
         "tile": [TILE, TILE],
         "svd_rank": report.rank,
+        "svd_only_control": {
+            "equation_count": 0,
+            "hit_rate": svd_only.hit_rate,
+            "override_count": svd_only.override_count,
+            "relative_frobenius_error": svd_only.relative_error,
+            "payload_bytes": svd_only.payload_bytes,
+            "compressed_payload_bytes": svd_only.compressed_payload_bytes,
+            "random_activation_probe_relative_error": svd_only_activation_relative_error,
+        },
+        "equation_added_delta": {
+            "hit_rate_points": (report.hit_rate - svd_only.hit_rate) * 100.0,
+            "compressed_bytes_saved_vs_svd_only": svd_only.compressed_payload_bytes - report.compressed_payload_bytes,
+        },
         "equation_count": len(report.equations),
         "equations": [e.expression for e in report.equations],
         "candidate_count": report.candidate_count,
