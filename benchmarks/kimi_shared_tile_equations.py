@@ -765,7 +765,11 @@ def evaluate_shared_equation_checkpoint(
     residual_stream = b"".join(residual_payloads)
     residual_z = zlib.compress(residual_stream, level=9)
 
-    metadata_payload = json.dumps(equation_metadata, separators=(",", ":")).encode()
+    metadata_payload = json.dumps({
+        "dictionary_version": 1,
+        "tile_shape": [TILE, TILE],
+        "equations": equation_metadata,
+    }, separators=(",", ":")).encode()
     metadata_z = zlib.compress(metadata_payload, level=9) if metadata_payload else b""
     coeff_payload = (
         b"MORPHEQ1" + struct.pack("<II", count, equation_count)
@@ -1204,7 +1208,8 @@ def main() -> None:
         "shared_residual_tiles": best["shared_residual_tiles"],
         "shared_residual_factor_zlib_bytes": best["shared_residual_factor_bytes_zlib"],
         "selected_representation": best.get("representation", "shared matrix-wide equations"),
-        "equation_candidate_count": best.get("equation_candidate_count", 0),
+        "equation_candidate_count": equation_candidate_count,
+        "equations_discovered": len(equation_metadata),
         "selected_equation_metadata": best.get("equation_metadata", []),
         "selected_equation_validation_gains": best.get("equation_validation_gains", []),
         "shared_equations": best["shared_meta"]["shared_equations"],
