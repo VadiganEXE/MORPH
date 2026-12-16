@@ -8,6 +8,10 @@ on:
       - ".github/workflows/morph-olmoe-exact-pipeline.yml"
   workflow_dispatch:
 
+concurrency:
+  group: morph-olmoe-exact-pipeline
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
