@@ -353,6 +353,12 @@ def main() -> None:
         base = (features[degree] @ tile_coeffs[index, :terms].double()).reshape(TILE, TILE).float()
         local_matrix[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE] = base + tile_residual_tensors[index]
     local_werr = relative_error(local_matrix, weight)
+    local_residual_stream = b"".join(tile_residuals)
+    local_residual_z = zlib.compress(local_residual_stream, level=9)
+    local_total = (
+        b"MORPHLOC1" + struct.pack("<II", len(local_coeff_z), len(local_residual_z))
+        + local_coeff_z + local_residual_z
+    )
     generator = torch.Generator().manual_seed(SEED + 9001)
     validation_x = torch.randn((64, cols), generator=generator)
     local_oerr = relative_error(F.linear(validation_x, local_matrix), F.linear(validation_x, weight))
