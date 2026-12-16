@@ -1,9 +1,10 @@
 """Full-matrix tiled validation of polynomial equations + MXFP4 residuals.
 
-Unlike the exploratory 4x4 sample, this benchmark visits every 64x64 tile in
-all ten selected real Kimi expert matrices. It compares a zero-base residual
-against degree-1/2/3/4/5 coordinate polynomial bases. Every candidate residual
-is encoded as E2M1 nibbles with E8M0 scales and entropy-coded only when smaller.
+Unlike the exploratory sample, this benchmark visits every tile in all ten
+selected real Kimi expert matrices. It compares zero-base, coordinate
+polynomial, additive, and polynomially encoded SVD-factor equations. Each
+equation base is paired with multiple residual quantizers and a native-MXFP4
+passthrough fallback.
 A tile is accepted only when both weight and activation-output relative errors
 are <= 5%.
 """
@@ -184,7 +185,7 @@ def main() -> None:
         "dataset": REPO,
         "bundle": BUNDLE,
         "tile_size": TILE,
-        "coverage": "every tile in each full source matrix; no tile sampling",
+        "coverage": f"every {TILE}x{TILE} tile in each full source matrix; no tile sampling",
         "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "svd2_polynomial_factors_degree_2", "svd2_polynomial_factors_degree_3", "svd2_polynomial_factors_degree_4", "svd4_polynomial_factors_degree_2", "row_column_additive"],
         "residual_format": "Compare E2M1 4-bit codes and signed 1-bit/2-bit/3-bit codes; E8M0 group-of-32 scales; zlib level 9 only when smaller",
         "error_limit": ERROR_LIMIT,
