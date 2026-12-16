@@ -99,6 +99,41 @@ MXFP4. This is a measured negative result for one 128×128 tile, not proof that
 other regions, projections, or richer feature grammars have no exploitable
 structure.
 
+## SVD + equation + masked sparse correction
+
+MORPH now has an experimental hybrid representation:
+
+`W_hat = U_k diag(s_k) Vh_k + f(i,j) + S`
+
+1. Truncated SVD captures broad correlated structure.
+2. Symbolic regression searches for a compact equation over the post-SVD residual.
+3. A sparse correction mask stores additive deltas only at selected flat indices.
+4. The mask is selected by a global Frobenius-error budget relative to the
+   original matrix, not relative to the residual. This prevents a large
+   residual from silently exceeding the requested whole-matrix error.
+5. The decoder evaluates the SVD factors and equations, then applies the
+   sparse corrections at their exact positions.
+
+If an equation predicts 7 where the true post-SVD value is 2, the sparse entry
+stores -5 at that coordinate. It does not store a second competing value or
+allow the incorrect prediction to leak into the reconstruction.
+
+API: `fit_svd_equation_sparse(weight, rank=..., max_relative_error=...)`.
+The report exposes the SVD factors, equation records, sparse indices/deltas,
+actual reconstruction, and byte counts. `report.decode()` reconstructs from
+those stored components.
+
+This is related to low-rank-plus-sparse decomposition and outlier-aware
+compression, but it is not identical to Robust PCA, SpQR, or SqueezeLLM:
+MORPH's distinguishing component is the symbolic equation approximation
+between the low-rank base and sparse exact-position corrections. Those methods
+use different objectives and/or quantization schemes.
+
+The hybrid representation is experimental. Compression must be judged by
+serialized payload bytes and reconstruction error on real weight matrices;
+SVD factors and sparse indices can cost more than the original tensor when
+the matrix has no exploitable structure.
+
 ## Core API
 
 ```python
