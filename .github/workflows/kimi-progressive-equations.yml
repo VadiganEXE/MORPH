@@ -22,7 +22,7 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
-      - run: python -m pip install -e . safetensors huggingface_hub hf_xet
+      - run: python -m pip install -e ".[test]" safetensors huggingface_hub hf_xet
       - name: Run tests
         run: PYTHONPATH=src pytest -q
       - name: Benchmark progressive equation capture on ten real Kimi tiles
