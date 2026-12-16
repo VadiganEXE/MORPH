@@ -61,7 +61,7 @@ def choose_equation(weight: Tensor, candidates: Iterable[dict[str, Any]], tol: f
         raise ValueError("no candidate meets the relative-L2 error limit")
     return best, best_metrics
 
-def encode_residual(weight: Tensor, spec: dict[str, Any], tol: float, residual_mode: str = "delta"):
+def encode_residual(weight: Tensor, spec: dict[str, Any], tol: float, residual_mode: str = "original"):
     if weight.ndim != 2 or not weight.is_floating_point():
         raise TypeError("weight must be a 2-D floating-point tensor")
     if tol < 0: raise ValueError("tol must be nonnegative")
@@ -71,8 +71,8 @@ def encode_residual(weight: Tensor, spec: dict[str, Any], tol: float, residual_m
     eq = equation_grid(tuple(original.shape), spec, original.device)
     diff = original.float() - eq
     hit = diff.abs() <= tol
-    # Delta mode stores only the FP16 correction at misses. This makes the
-    # serialized representation and equation-first runtime use the same model.
+    # Original-value mode preserves source FP16 byte distribution for Zstd.
+    # Runtime subtracts W_eq at misses; delta mode remains optional for experiments.
     residual = (diff.to(torch.float16) if residual_mode == "delta" else original.clone())
     residual[hit] = 0.0
     zero_miss = (~hit) & (residual == 0)
