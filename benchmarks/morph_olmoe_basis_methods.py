@@ -23,12 +23,12 @@ def shuffled(a):
     q=np.ascontiguousarray(a,dtype=np.float16).view(np.uint8).reshape(-1,2)
     return q[:,1].tobytes()+q[:,0].tobytes()
 
-def pack(tensors, metadata):
+def pack(tensors, metadata, byte_shuffle=True):
     header={"__metadata__":{"format":"pt","morph_spec":json.dumps(metadata,separators=(",",":"),sort_keys=True)}}
     payload=bytearray()
     for name, arr in tensors.items():
         a=np.ascontiguousarray(arr,dtype=np.float16)
-        start=len(payload); payload.extend(a.tobytes())
+        start=len(payload); payload.extend(shuffled(a) if byte_shuffle else a.tobytes())
         header[name]={"dtype":"F16","shape":list(a.shape),"data_offsets":[start,len(payload)]}
     h=json.dumps(header,separators=(",",":"),sort_keys=True).encode()
     h+=b" "*((8-len(h)%8)%8)
@@ -207,11 +207,8 @@ def main():
     w=get_tensor(idx,0)
     x=np.random.default_rng(SEED).standard_normal((32,w.shape[1]),dtype=np.float32)
     # Baselines include standard safetensors header and zstd framing.
-    NATIVE_Z=len(zstd.ZstdCompressor(level=LEVEL).compress(pack({"W":w},{"format":"native-fp16"})))
-    SHUFFLED_Z=len(zstd.ZstdCompressor(level=LEVEL).compress(pack({"W":w},{"format":"native-fp16-byte-shuffled"}))) 
-    # Baseline payload must actually be shuffled, not native-order bytes.
-    shuf_blob=pack({"W":np.frombuffer(shuffled(w),dtype=np.uint8).copy().view(np.float16)},{"format":"byte-shuffled"})
-    SHUFFLED_Z=len(zstd.ZstdCompressor(level=LEVEL).compress(shuf_blob))
+    NATIVE_Z=len(zstd.ZstdCompressor(level=LEVEL).compress(pack({"W":w},{"format":"native-fp16"},byte_shuffle=False)))
+    SHUFFLED_Z=len(zstd.ZstdCompressor(level=LEVEL).compress(pack({"W":w},{"format":"byte-shuffled-fp16"},byte_shuffle=True)))
     rows=[method_zero(w,x,NATIVE_Z,SHUFFLED_Z)]
     for k in K_VALUES:
         rows.append(method_svd(w,x,NATIVE_Z,SHUFFLED_Z,k))
