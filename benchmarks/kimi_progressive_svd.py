@@ -99,6 +99,8 @@ def main() -> None:
                     error_weight[top_indices] = 0.0
                     error_weight = error_weight.reshape(rows, cols)
                     activation_error = output_error(x, error_weight, reference)
+                    if activation_error > ERROR_LIMIT:
+                        continue
 
                     rank = component + 1
                     factor_bytes = rank * (rows + cols) * 2
