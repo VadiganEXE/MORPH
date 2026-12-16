@@ -107,7 +107,10 @@ def encode_coefficients(
     for local_degree in sorted(set(degrees)):
         active = torch.tensor([i for i, d in enumerate(degrees) if d == local_degree], dtype=torch.long)
         positions = tile_positions.index_select(0, active)
-        basis = grid_basis(rows, cols, global_degree, positions)
+        field_degree = global_degree
+        while (field_degree + 1) * (field_degree + 2) // 2 > active.numel():
+            field_degree -= 1
+        basis = grid_basis(rows, cols, field_degree, positions)
         term_count = (local_degree + 1) * (local_degree + 2) // 2
         for term in range(term_count):
             target = coefficients[active, term].double()
@@ -117,7 +120,7 @@ def encode_coefficients(
             delta16 = (target.float() - shared).to(torch.float16)
             restored = shared + delta16.float()
             coeff_rebuilt[active, term] = restored
-            chunks.append(struct.pack("<II", local_degree, term))
+            chunks.append(struct.pack("<III", local_degree, term, field_degree))
             chunks.append(fitted16.contiguous().view(torch.uint8).numpy().tobytes())
             chunks.append(delta16.contiguous().view(torch.uint8).numpy().tobytes())
             shared_count += fitted16.numel()
@@ -202,6 +205,28 @@ def main() -> None:
     # matrix error budget. All shared equations act over the complete tile grid.
     rebuilt_matrix = torch.empty_like(weight)
     best = None
+    local_total = b"MORPHLOC1" + zlib.compress(local_coeff_payload, level=9) + residual_z
+    local_matrix = torch.empty_like(weight)
+    for index, (tr, tc) in enumerate(positions.tolist()):
+        degree = tile_degrees[index]
+        terms = (degree + 1) * (degree + 2) // 2
+        base = (features[degree] @ tile_coeffs[index, :terms].double()).reshape(TILE, TILE).float()
+        local_matrix[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE] = base + tile_residual_tensors[index]
+    local_werr = relative_error(local_matrix, weight)
+    generator = torch.Generator().manual_seed(SEED + 9001)
+    validation_x = torch.randn((64, cols), generator=generator)
+    local_oerr = relative_error(F.linear(validation_x, local_matrix), F.linear(validation_x, weight))
+    if local_werr <= ERROR_LIMIT and local_oerr <= ERROR_LIMIT:
+        best = {
+            "global_degree": None,
+            "weight_error": local_werr,
+            "activation_error": local_oerr,
+            "shared_equation_bytes_zlib": len(local_coeff_z),
+            "residual_bytes_zlib": len(residual_z),
+            "total_bytes": len(local_total),
+            "shared_meta": {"shared_equations": 0, "tile_coefficient_deltas": int(tile_coeffs.numel())},
+            "representation": "tile-local coefficients only",
+        }
     for global_degree in GLOBAL_DEGREES:
         coeff_payload, rebuilt_coeffs, shared_meta = encode_coefficients(
             tile_coeffs, tile_degrees, positions, (tile_rows, tile_cols), global_degree
@@ -218,11 +243,12 @@ def main() -> None:
         generator = torch.Generator().manual_seed(SEED + 9001)
         x = torch.randn((64, cols), generator=generator)
         oerr = relative_error(F.linear(x, matrix_hat), F.linear(x, weight))
-        total_payload = b"MORPHMAT1" + shared_coeff_z + residual_z
+        total_payload = b"MORPHMAT1" + struct.pack("<II", len(shared_coeff_z), len(residual_z)) + shared_coeff_z + residual_z
         total_bytes = len(total_payload)
         if werr <= ERROR_LIMIT and oerr <= ERROR_LIMIT:
             candidate = {
                 "global_degree": global_degree,
+                "representation": "shared matrix-wide equations + per-tile coefficient deltas",
                 "weight_error": werr,
                 "activation_error": oerr,
                 "shared_equation_bytes_raw": len(coeff_payload),
@@ -262,6 +288,7 @@ def main() -> None:
         "tile_local_max_weight_error": max(x["weight"] for x in tile_errors),
         "tile_local_degree_counts": {str(d): tile_degrees.count(d) for d in LOCAL_DEGREES},
         "selected_global_degree": best["global_degree"],
+        "selected_representation": best.get("representation", "shared matrix-wide equations"),
         "shared_equations": best["shared_meta"]["shared_equations"],
         "tile_coefficient_deltas": best["shared_meta"]["tile_coefficient_deltas"],
         "global_weight_error": best["weight_error"],
@@ -274,6 +301,10 @@ def main() -> None:
         "morph_total_bytes": best["total_bytes"],
         "ratio_vs_native_raw": len(native) / best["total_bytes"],
         "ratio_vs_native_zlib": len(native_z) / best["total_bytes"],
+        "ratio_vs_tile_local_coefficients": len(local_total) / best["total_bytes"],
+        "tile_local_coefficients_total_bytes": len(local_total),
+        "tile_local_coefficients_weight_error": local_werr,
+        "tile_local_coefficients_activation_error": local_oerr,
         "shared_equation_payload_includes_coefficients_and_deltas": True,
         "residual_stream_includes_all_tile_residual_codes_and_scales": True,
         "global_degree_trials": list(GLOBAL_DEGREES),
