@@ -1134,6 +1134,157 @@ def evaluate_global_equation_checkpoint(
     }
 
 
+
+def train_shared_tile_dictionary(
+    residual_matrix: torch.Tensor, dictionary_size: int, iterations: int = 5
+) -> tuple[torch.Tensor, torch.Tensor]:
+    tile_norms = residual_matrix.norm(dim=1).clamp_min(1e-8)
+    normalized = residual_matrix / tile_norms[:, None]
+    generator = torch.Generator().manual_seed(SEED + 7000 + dictionary_size)
+    selected = torch.randperm(normalized.shape[0], generator=generator)[:dictionary_size]
+    centers = normalized[selected].clone()
+    for _ in range(iterations):
+        similarities = normalized @ centers.T
+        assignments = similarities.argmax(dim=1)
+        sums = torch.zeros_like(centers)
+        sums.index_add_(0, assignments, normalized)
+        counts = torch.bincount(assignments, minlength=dictionary_size).clamp_min(1)
+        centers = F.normalize(sums / counts[:, None], dim=1)
+    return centers, tile_norms
+
+
+def sparse_code_tiles(
+    normalized_tiles: torch.Tensor, dictionary: torch.Tensor, terms: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    residual = normalized_tiles.clone()
+    count = residual.shape[0]
+    ids = torch.zeros((count, terms), dtype=torch.uint8)
+    coefficients = torch.zeros((count, terms), dtype=torch.float16)
+    for term in range(terms):
+        similarities = residual @ dictionary.T
+        selected = similarities.abs().argmax(dim=1)
+        coefficient = similarities[torch.arange(count), selected]
+        ids[:, term] = selected.to(torch.uint8)
+        coefficients[:, term] = coefficient.to(torch.float16)
+        residual -= coefficient[:, None] * dictionary[selected]
+    return ids, coefficients
+
+
+def evaluate_shared_dictionary_checkpoint(
+    dictionary: torch.Tensor,
+    tile_norms: torch.Tensor,
+    ids: torch.Tensor,
+    coefficients: torch.Tensor,
+    dictionary_size: int,
+    terms: int,
+    tile_local_bases: list[torch.Tensor],
+    tile_raw_residuals: list[torch.Tensor],
+    tile_residuals: list[bytes],
+    tile_residual_tensors: list[torch.Tensor],
+    tile_degrees: list[int],
+    positions: torch.Tensor,
+    weight: torch.Tensor,
+    validation_x: torch.Tensor,
+    local_coeff_z: bytes,
+) -> dict:
+    count = len(tile_local_bases)
+    dictionary16 = dictionary.to(torch.float16)
+    norms16 = tile_norms.to(torch.float16)
+    effective_ids = ids.clone()
+    effective_coefficients = coefficients.clone()
+    matrix_hat = torch.empty_like(weight)
+    residual_payloads = []
+    native_fallbacks = 0
+    shared_tiles = 0
+    for index, (tr, tc) in enumerate(positions.tolist()):
+        base = tile_local_bases[index]
+        original_residual = tile_raw_residuals[index]
+        original_tile = weight[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE]
+        shared_unit = torch.zeros(TILE*TILE, dtype=torch.float32)
+        for term in range(terms):
+            shared_unit += (
+                effective_coefficients[index, term].float()
+                * dictionary16[effective_ids[index, term].long()].float()
+            )
+        shared = (norms16[index].float() * shared_unit).reshape(TILE, TILE)
+        residual_target = original_residual - shared
+        residual_hat, residual_payload, _ = quantize_e2m1(residual_target)
+        decoded = decode_e2m1(residual_payload, (TILE, TILE))
+        candidate_tile = base + shared + decoded
+        weight_error = relative_error(candidate_tile, original_tile)
+        if weight_error <= TILE_LIMIT:
+            generator = torch.Generator().manual_seed(SEED + 800000 + index)
+            x = torch.randn((96, TILE), generator=generator)
+            activation_error = relative_error(
+                F.linear(x, candidate_tile), F.linear(x, original_tile)
+            )
+        else:
+            activation_error = 1.0
+        if weight_error <= TILE_LIMIT and activation_error <= TILE_LIMIT:
+            tile_hat = candidate_tile
+            residual_payloads.append(b"E" + residual_payload)
+            shared_tiles += 1
+        else:
+            effective_ids[index].zero_()
+            effective_coefficients[index].zero_()
+            tile_hat = base + tile_residual_tensors[index]
+            residual_payloads.append(tile_residuals[index])
+            native_fallbacks += int(tile_residuals[index][:1] == b"N")
+        matrix_hat[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE] = tile_hat
+
+    weight_error = relative_error(matrix_hat, weight)
+    activation_error = relative_error(
+        F.linear(validation_x, matrix_hat), F.linear(validation_x, weight)
+    )
+    dictionary_payload = (
+        b"MORPHDIC1" + struct.pack("<II", dictionary_size, TILE*TILE)
+        + dictionary16.contiguous().view(torch.uint8).numpy().tobytes()
+    )
+    codes_payload = (
+        b"MORPHCOD1" + struct.pack("<III", count, dictionary_size, terms)
+        + norms16.contiguous().view(torch.uint8).numpy().tobytes()
+        + effective_ids.contiguous().numpy().tobytes()
+        + effective_coefficients.contiguous().view(torch.uint8).numpy().tobytes()
+    )
+    dictionary_z = zlib.compress(dictionary_payload, level=9)
+    codes_z = zlib.compress(codes_payload, level=9)
+    residual_z = zlib.compress(b"".join(residual_payloads), level=9)
+    metadata_payload = json.dumps({
+        "dictionary_version": 1,
+        "method": "spherical_kmeans_plus_orthogonal_matching_pursuit",
+        "dictionary_size": dictionary_size,
+        "terms_per_tile": terms,
+        "tile_shape": [TILE, TILE],
+    }, separators=(",", ":")).encode()
+    metadata_z = zlib.compress(metadata_payload, level=9)
+    total_payload = (
+        b"MORPHDICT2"
+        + struct.pack("<IIIII", len(local_coeff_z), len(metadata_z), len(dictionary_z), len(codes_z), len(residual_z))
+        + local_coeff_z + metadata_z + dictionary_z + codes_z + residual_z
+    )
+    return {
+        "global_degree": None,
+        "shared_residual_rank": 0,
+        "weight_error": weight_error,
+        "activation_error": activation_error,
+        "shared_equation_bytes_zlib": len(metadata_z) + len(codes_z),
+        "shared_residual_factor_bytes_zlib": len(dictionary_z),
+        "residual_bytes_zlib": len(residual_z),
+        "total_bytes": len(total_payload),
+        "shared_meta": {
+            "shared_equations": dictionary_size,
+            "shared_equation_parameters": int(effective_coefficients.numel()),
+            "tile_coefficient_deltas": sum((d + 1) * (d + 2) // 2 for d in tile_degrees),
+        },
+        "shared_residual_tiles": shared_tiles,
+        "native_exact_fallback_tiles": native_fallbacks,
+        "representation": f"shared learned dictionary K={dictionary_size}, M={terms}",
+        "equation_metadata": [],
+        "dictionary_size": dictionary_size,
+        "dictionary_terms_per_tile": terms,
+    }
+
+
 def main() -> None:
     torch.set_num_threads(1)
     torch.manual_seed(SEED)
