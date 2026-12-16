@@ -35,8 +35,8 @@ def rel_l2(a, b):
                  max(np.linalg.norm(b.astype(np.float64).ravel()), 1e-30))
 
 def best_tol(w, eq):
-    eq16 = eq.astype(np.float16).astype(np.float32)
-    diff = np.abs(w.astype(np.float32) - eq16)
+    eq32 = eq.astype(np.float32, copy=False)
+    diff = np.abs(w.astype(np.float32) - eq32)
     lo, hi = 0.0, float(np.max(diff))
     for _ in range(20):
         mid = (lo + hi) * 0.5
@@ -51,7 +51,7 @@ def best_tol(w, eq):
     # +0 is the equation-hit sentinel. Reserve -0 as an escaped exact-zero miss.
     zero_miss = (~hit) & (w == 0)
     residual[zero_miss] = np.float16(-0.0)
-    recon = np.where(hit, eq16, w.astype(np.float32))
+    recon = np.where(hit, eq32, w.astype(np.float32))
     return lo, hit, residual, rel_l2(recon, w)
 
 def shuffle_fp16(a):
@@ -144,7 +144,7 @@ def main():
             blob=safetensors_blob(KEY,[rows,cols],{"version":1,"shape":[rows,cols],"dtype":"F16","tol":tol,"equation":spec,"mode":"original_weight_misses"},shuffle_fp16(residual))
             packed=zstd_bytes(blob)
             sums.append({"spec":spec,"tol":tol,"hit_rate":float(hit.mean()),"error":err,
-                         "nonzero_residuals":int(np.count_nonzero(residual)),
+                         "nonzero_residuals":int(np.count_nonzero(residual.view(np.uint16))),
                          "raw_residual_bytes":residual.nbytes,"container_bytes":len(blob),
                          "zstd_bytes":len(packed),"packed":packed})
     candidates=sorted(evaluated+sums,key=lambda x:x["zstd_bytes"])
@@ -158,7 +158,7 @@ def main():
     eq=equation(best["spec"],idx).astype(np.float16)
     # residual zero => equation weight; residual nonzero => exact original weight.
     miss_mask=residual.view(np.uint16)!=0
-    reconstructed=np.where(miss_mask,residual,eq).astype(np.float16)
+    reconstructed=np.where(miss_mask,residual.astype(np.float32),eq.astype(np.float32))
     decode_error=rel_l2(reconstructed,w)
     rng=np.random.default_rng(SEED)
     x=rng.standard_normal((32,cols),dtype=np.float32)
