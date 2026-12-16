@@ -94,6 +94,51 @@ def quantize_residual(
             "scale_groups": 0, "code_bytes": 0, "scale_bytes": 0,
             "scale_format": "none", "entropy_coded": False,
         }
+    if bits == 1:
+        flat = residual.float().reshape(-1)
+        groups = flat.reshape(-1, 32)
+        means = groups.abs().mean(dim=1)
+        active = means > 0
+        base_exponent = torch.round(torch.log2(means.clamp_min(1e-30)))
+        base_exponent = torch.where(active, base_exponent, torch.full_like(base_exponent, -126))
+        exponent_candidates = (
+            base_exponent[:, None]
+            + torch.tensor([-2.0, -1.0, 0.0, 1.0])[None, :]
+        ).clamp(-126, 127)
+        scale_candidates = torch.pow(2.0, exponent_candidates)
+        signs = torch.where(groups >= 0, 1.0, -1.0)
+        recon_candidates = signs[:, None, :] * scale_candidates[:, :, None]
+        candidate_errors = (recon_candidates - groups[:, None, :]).square().sum(dim=2)
+        best_indices = candidate_errors.argmin(dim=1)
+        row_indices = torch.arange(groups.shape[0])
+        exponent = exponent_candidates[row_indices, best_indices]
+        scales = torch.pow(2.0, exponent)
+        reconstructed = (signs * scales[:, None]).reshape_as(residual)
+        binary_codes = (groups >= 0).to(torch.int64).reshape(-1)
+        bit_positions = torch.arange(binary_codes.numel(), dtype=torch.int64)
+        byte_indices = torch.div(bit_positions, 8, rounding_mode="floor")
+        offsets = bit_positions.remainder(8)
+        packed = torch.zeros(packed_bytes(binary_codes.numel(), 1), dtype=torch.int64)
+        packed.scatter_add_(0, byte_indices, binary_codes << offsets)
+        raw_codes = bytes(packed.to(torch.uint8).tolist())
+        compressed_codes = zlib.compress(raw_codes, level=9)
+        entropy_coded = len(compressed_codes) < len(raw_codes)
+        code_bytes = len(compressed_codes) if entropy_coded else len(raw_codes)
+        exponent_codes = (exponent.to(torch.int16) + 127).to(torch.uint8)
+        raw_scale_payload = bytes(exponent_codes.tolist())
+        compressed_scales = zlib.compress(raw_scale_payload, level=9)
+        scale_entropy_coded = len(compressed_scales) < len(raw_scale_payload)
+        scale_bytes = len(compressed_scales) if scale_entropy_coded else len(raw_scale_payload)
+        return reconstructed, code_bytes + scale_bytes, {
+            "scale_groups": exponent.numel(),
+            "code_bytes": code_bytes,
+            "raw_code_bytes": len(raw_codes),
+            "scale_bytes": scale_bytes,
+            "raw_scale_bytes": len(raw_scale_payload),
+            "scale_format": "e8m0",
+            "entropy_coded": entropy_coded,
+            "scale_entropy_coded": scale_entropy_coded,
+        }
     qmax = (1 << (bits - 1)) - 1
     flat = residual.float().reshape(-1)
     groups = flat.reshape(-1, 32)
