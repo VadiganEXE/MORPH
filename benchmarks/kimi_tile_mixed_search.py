@@ -115,11 +115,70 @@ def fit_clusters(weight: torch.Tensor, clusters: int) -> tuple[torch.Tensor, int
     return estimate, metadata
 
 
+def fit_vector_clusters(weight: torch.Tensor, clusters: int, axis: str) -> tuple[torch.Tensor, int]:
+    vectors = weight if axis == "row" else weight.T
+    count = vectors.shape[0]
+    # Farthest-first initialization avoids random starts and is deterministic.
+    centers = [int(torch.argmax(vectors.square().sum(dim=1)))]
+    min_distance = (vectors - vectors[centers[0]]).square().sum(dim=1)
+    for _ in range(1, clusters):
+        next_index = int(torch.argmax(min_distance))
+        centers.append(next_index)
+        distance = (vectors - vectors[next_index]).square().sum(dim=1)
+        min_distance = torch.minimum(min_distance, distance)
+    codebook = vectors[centers].clone()
+    for _ in range(12):
+        distances = torch.cdist(vectors, codebook).square()
+        assignment = distances.argmin(dim=1)
+        sums = torch.zeros_like(codebook)
+        counts = torch.zeros(clusters, dtype=vectors.dtype)
+        sums.index_add_(0, assignment, vectors)
+        counts.index_add_(0, assignment, torch.ones(count, dtype=vectors.dtype))
+        updated = torch.where(counts[:, None] > 0, sums / counts.clamp_min(1)[:, None], codebook)
+        if torch.allclose(updated, codebook, atol=1e-7, rtol=1e-6):
+            codebook = updated
+            break
+        codebook = updated
+    assignment = torch.cdist(vectors, codebook).argmin(dim=1)
+    approximation = codebook[assignment]
+    if axis == "column":
+        approximation = approximation.T
+    label_bits = math.ceil(math.log2(clusters))
+    stored = codebook.numel() * 2 + packed_bytes(count, label_bits)
+    return approximation, stored
+
+
+def fit_dct_sparse(weight: torch.Tensor, fraction: float) -> tuple[torch.Tensor, int]:
+    n = weight.shape[0]
+    axis = torch.arange(n, dtype=torch.float32)
+    frequency = axis[:, None]
+    position = axis[None, :]
+    basis = torch.cos(math.pi * (2.0 * position + 1.0) * frequency / (2.0 * n))
+    basis[0] *= math.sqrt(1.0 / n)
+    basis[1:] *= math.sqrt(2.0 / n)
+    coeff = basis @ weight @ basis.T
+    flat = coeff.reshape(-1)
+    keep = max(1, math.ceil(flat.numel() * fraction))
+    indices = torch.topk(flat.abs(), keep, sorted=False).indices
+    selected = flat[indices].to(torch.float16).float()
+    sparse = torch.zeros_like(flat)
+    sparse[indices] = selected
+    approximation = basis.T @ sparse.reshape(n, n) @ basis
+    # One support bit per coefficient plus FP16 coefficient values.
+    stored = packed_bytes(flat.numel(), 1) + keep * 2
+    return approximation, stored
+
+
 def candidates(weight: torch.Tensor) -> list[tuple[str, torch.Tensor, int]]:
     found: list[tuple[str, torch.Tensor, int]] = [("zero_base", torch.zeros_like(weight), 0)]
     found.append(("row_column_additive", *fit_additive(weight)))
-    for degree in (1, 2, 3):
+    for degree in (1, 2, 3, 4, 5):
         found.append((f"coordinate_polynomial_degree_{degree}", *fit_poly(weight, degree)))
+    for clusters in (4, 8, 16):
+        found.append((f"row_clusters_{clusters}", *fit_vector_clusters(weight, clusters, "row")))
+        found.append((f"column_clusters_{clusters}", *fit_vector_clusters(weight, clusters, "column")))
+    for fraction in (0.05, 0.10, 0.20, 0.40, 0.60, 0.80, 0.95):
+        found.append((f"dct_sparse_{fraction:.2f}", *fit_dct_sparse(weight, fraction)))
     factors = torch.linalg.svd(weight, full_matrices=False)
     for rank in SVD_RANKS:
         found.append((f"svd_rank_{rank}", *fit_svd(weight, rank, factors)))
@@ -196,7 +255,7 @@ def main() -> None:
         "tile_sampling": "16 evenly distributed tiles per matrix (4x4 grid); this is a search sample, not full-matrix coverage",
         "error_limit": ERROR_LIMIT,
         "residual_bits_tested": list(RESIDUAL_BITS),
-        "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "value_clusters", "sequential_residual_fitting"],
+        "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting"],
         "selection_rule": "smallest actual encoded representation satisfying both <=5% relative weight error and <=5% relative activation output error",
         "activation_test": f"{BATCH} seeded Gaussian input vectors per tile; preliminary operator test, not a calibration corpus",
         "matrices": [],
