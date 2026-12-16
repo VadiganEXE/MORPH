@@ -206,6 +206,25 @@ def decode_e2m1(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
     return (codebook[codes] * scales).reshape(shape)
 
 
+
+def validate_residual_codecs() -> None:
+    generator = torch.Generator().manual_seed(SEED + 99)
+    sample = torch.randn((TILE, TILE), generator=generator)
+    for bits in (1, 2, 3):
+        codes = torch.randint(0, 1 << bits, (TILE*TILE,), generator=generator)
+        packed = pack_unsigned_codes(codes, bits)
+        unpacked = unpack_unsigned_codes(packed, TILE*TILE, bits)
+        if not torch.equal(codes, unpacked):
+            raise AssertionError(f"{bits}-bit pack/unpack round-trip failed")
+        reconstructed, payload = quantize_signed_residual(sample, bits)
+        decoded = decode_signed_residual(payload, (TILE, TILE), bits)
+        if not torch.equal(reconstructed, decoded):
+            raise AssertionError(f"{bits}-bit residual codec round-trip failed")
+    reconstructed, payload, _ = quantize_e2m1(sample)
+    if not torch.equal(reconstructed, decode_e2m1(payload, (TILE, TILE))):
+        raise AssertionError("E2M1 residual codec round-trip failed")
+
+
 def decode_coefficients(
     payload: bytes, tile_positions: torch.Tensor, grid_shape: tuple[int, int]
 ) -> tuple[list[int], torch.Tensor]:
@@ -350,6 +369,7 @@ def encode_coefficients(
 def main() -> None:
     torch.set_num_threads(1)
     torch.manual_seed(SEED)
+    validate_residual_codecs()
     path = hf_hub_download(repo_id=REPO, filename=BUNDLE, repo_type="model")
     prefix = "language_model.model.layers.1.block_sparse_moe.experts.0.w1"
     with safe_open(path, framework="pt", device="cpu") as f:
