@@ -1,4 +1,4 @@
-"""Rank sweep of masked SVD + symbolic equations on an original Kimi tile."""
+"""Compare equation-only and SVD-assisted symbolic compression on Kimi."""
 from __future__ import annotations
 
 import json
@@ -14,7 +14,7 @@ from morph.masked import fit_masked_svd_equation
 
 LAYER, EXPERT, PROJECTION = 1, 0, "w1"
 TILE = 128
-RANKS = (1, 2, 4, 8)
+RANKS = (0, 1, 2, 4, 8)
 ERROR_BUDGET = 0.01
 
 
@@ -64,6 +64,7 @@ def main() -> None:
             raise AssertionError("equation decoder differs from its encoder")
         row = {
             "rank": rank,
+            "preprocessing": "equation-only" if rank == 0 else "FP16 SVD + equations",
             "equation_count": len(report.equations),
             "equations": [e.expression for e in report.equations],
             "candidate_count": report.candidate_count,
