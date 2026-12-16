@@ -53,10 +53,9 @@ def unpack_nibbles(packed: np.ndarray) -> np.ndarray:
 
 def read_native_expert(expert: int) -> tuple[np.ndarray, np.ndarray]:
     bundle = f"bundles/expert-{expert:02d}.safetensors"
-    key = (
-        f"language_model.model.layers.{LAYER}.block_sparse_moe."
-        f"experts.{expert}.{PROJECTION}"
-    )
+    layer_prefix = f"language_model.model.layers.{LAYER}.block_sparse_moe."
+    # Bundles may preserve the original expert index or remap their sole
+    # expert to local slot zero. Resolve from actual safetensors keys.
     # Isolate each large bundle in a temporary cache so the runner only needs
     # enough disk for one 1.6 GB bundle at a time.
     with tempfile.TemporaryDirectory(prefix=f"morph-kimi-{expert:02d}-") as cache:
@@ -64,6 +63,19 @@ def read_native_expert(expert: int) -> tuple[np.ndarray, np.ndarray]:
             repo_id=REPO, filename=bundle, repo_type="model", cache_dir=cache
         )
         with safe_open(path, framework="pt", device="cpu") as f:
+            keys = set(f.keys())
+            candidates = (
+                layer_prefix + f"experts.{expert}.{PROJECTION}",
+                layer_prefix + f"experts.0.{PROJECTION}",
+            )
+            key = next((candidate for candidate in candidates
+                        if candidate + ".weight_packed" in keys
+                        and candidate + ".weight_scale" in keys), None)
+            if key is None:
+                raise KeyError(
+                    f"no packed/scale tensor pair for expert {expert}; "
+                    f"checked {[x + '.weight_packed' for x in candidates]}"
+                )
             packed = f.get_tensor(key + ".weight_packed")[:TILE, : TILE // 2].cpu().numpy().copy()
             scales = f.get_tensor(key + ".weight_scale")[:TILE, : TILE // 32].cpu().numpy().copy()
     if packed.shape != (TILE, TILE // 2) or scales.shape != (TILE, TILE // 32):
