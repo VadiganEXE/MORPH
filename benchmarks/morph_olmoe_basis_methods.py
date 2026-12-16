@@ -167,6 +167,12 @@ def method_cross_expert(index,x,base_native,base_shuf):
         abs_parts.append((e,d,w))
         norm_sq+=float(np.sum(w.astype(np.float64)**2))
         delta_norm_sq+=float(np.sum(d.astype(np.float64)**2))
+    # Build fair 64-expert baselines; comparing a 64-expert payload to one expert is invalid.
+    expert_weights={f"expert_{e}":w for e,_,w in abs_parts}
+    native64=len(zstd.ZstdCompressor(level=LEVEL,write_checksum=True,write_content_size=True).compress(
+        pack(expert_weights,{"format":"native-fp16","experts":EXPERTS},byte_shuffle=False)))
+    shuffled64=len(zstd.ZstdCompressor(level=LEVEL,write_checksum=True,write_content_size=True).compress(
+        pack(expert_weights,{"format":"byte-shuffled-fp16","experts":EXPERTS},byte_shuffle=True)))
     # Find one shared threshold satisfying aggregate relative weight error.
     lo,hi=0.0,max(float(np.max(np.abs(d))) for _,d,_ in abs_parts)
     norm=math.sqrt(norm_sq*EXPERTS) if False else math.sqrt(norm_sq)
@@ -208,11 +214,11 @@ def method_cross_expert(index,x,base_native,base_shuf):
     decode_err=weight_err
     elapsed=time.perf_counter()-t
     return {"method":"M3_cross_expert_mean","compressed_bytes":len(blob),
-      "improvement_vs_native_zstd_pct":100*(1-len(blob)/base_native),
-      "improvement_vs_shuffled_zstd_pct":100*(1-len(blob)/base_shuf),
+      "improvement_vs_native_zstd_pct":100*(1-len(blob)/native64),
+      "improvement_vs_shuffled_zstd_pct":100*(1-len(blob)/shuffled64),
       "weight_relative_error":weight_err,"decode_relative_error":decode_err,
       "activation_relative_error":activation_err,"hit_rate_pct":100*hit_count/max(total_count,1),
-      "runtime_seconds":elapsed,"tolerance":tol,"base_bytes":mean.nbytes,
+      "runtime_seconds":elapsed,"tolerance":tol,"base_bytes":mean.nbytes,"native_64_expert_zstd_bytes":native64,"shuffled_64_expert_zstd_bytes":shuffled64,
       "experts":EXPERTS,"pass":bool(weight_err<=ERROR_LIMIT and activation_err<=ERROR_LIMIT)}
 
 def report(name,blob,reference,decoded,y0,y1,hit,t,extra=None):
