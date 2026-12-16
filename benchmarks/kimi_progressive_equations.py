@@ -1,7 +1,7 @@
 """Progressive equation discovery on ten real Kimi K3.1 weight tiles.
 
 Each tile is fitted once. A callback records the same greedy residual-peeling
-run as it crosses 5/10/20/50/70/85/95 percent explained L2 energy. Residual
+run as it crosses 5/10/20/50/70/85/95 percent of matrix positions. Residual
 values are retained; the reported error is what would remain if that residual
 were omitted.
 """
@@ -66,7 +66,7 @@ def main() -> None:
                     if target not in captured and metrics["represented_position_fraction"] >= target:
                         output_error = relative_output_error(x, residual, tile.float())
                         captured[target] = {
-                            "target_explained_energy": target,
+                            "target_position_coverage": target,
                             "reached": True,
                             "achieved_position_coverage": metrics["represented_position_fraction"],
                             "explained_energy_fraction": metrics["explained_energy_fraction"],
@@ -137,7 +137,7 @@ def main() -> None:
     lines = [
         "# MORPH — progressive equations on real Kimi K3.1 weight tiles",
         "",
-        "Each row is a checkpoint from one incremental greedy fit, not an independent refit. Coverage means the fraction of original matrix positions whose residual has been driven to zero."
+        "Each row is a checkpoint from one incremental greedy fit, not an independent refit. Coverage means the fraction of original matrix positions whose residual has been driven to zero.",
         "Residuals are retained. Output error column measures the error if the residual were omitted.",
         f"Source: {REPO} / {BUNDLE}; tile: {TILE}×{TILE}; ten actual weight tiles.",
         "",
@@ -146,7 +146,7 @@ def main() -> None:
         lines.extend([
             f"## Layer {matrix['layer']} / {matrix['projection']}",
             "",
-            "| Target position coverage | Achieved position coverage | Explained energy | Residual L2 if omitted | Output error if residual omitted | Residual nonzeros | Equations | Equation coefficients |"
+            "| Target position coverage | Achieved position coverage | Explained energy | Residual L2 if omitted | Output error if residual omitted | Residual nonzeros | Equations | Equation coefficients |",
             "|---:|---:|---:|---:|---:|---:|---:|---:|"
         ])
         for row in matrix["targets"]:
