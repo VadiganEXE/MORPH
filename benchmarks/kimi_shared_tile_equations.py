@@ -575,6 +575,229 @@ def encode_coefficients(
     }
 
 
+
+def build_shared_equation_dictionary() -> tuple[torch.Tensor, list[dict]]:
+    axis = torch.linspace(-1.0, 1.0, TILE)
+    xx, yy = torch.meshgrid(axis, axis, indexing="ij")
+    candidates: list[tuple[str, torch.Tensor]] = []
+
+    def add(name: str, values: torch.Tensor) -> None:
+        vector = values.float().reshape(-1)
+        vector = vector - vector.mean()
+        norm = vector.norm()
+        if float(norm) > 1e-8:
+            candidates.append((name, vector / norm))
+
+    for degree in range(1, 7):
+        for px in range(degree + 1):
+            py = degree - px
+            add(f"poly_x{px}_y{py}", xx.pow(px) * yy.pow(py))
+
+    def chebyshev(n: int, x: torch.Tensor) -> torch.Tensor:
+        if n == 0:
+            return torch.ones_like(x)
+        if n == 1:
+            return x
+        t0 = torch.ones_like(x)
+        t1 = x
+        for _ in range(2, n + 1):
+            t0, t1 = t1, 2 * x * t1 - t0
+        return t1
+
+    cheb = [chebyshev(i, axis) for i in range(7)]
+    for i in range(7):
+        for j in range(7):
+            if i or j:
+                add(f"cheb_{i}_{j}", cheb[i][:, None] * cheb[j][None, :])
+
+    trig = (("sin", torch.sin), ("cos", torch.cos))
+    for fx in range(1, 9):
+        for fy in range(1, 9):
+            for sx_name, sx_fn in trig:
+                for sy_name, sy_fn in trig:
+                    add(
+                        f"fourier_{sx_name}{fx}_{sy_name}{fy}",
+                        sx_fn(math.pi * fx * (xx + 1.0))
+                        * sy_fn(math.pi * fy * (yy + 1.0)),
+                    )
+
+    coords = torch.arange(TILE)
+    for period in range(2, 11):
+        for phase in range(period):
+            add(f"mod_row_{period}_{phase}", (coords.remainder(period) == phase)[:, None].expand(TILE, TILE))
+            add(f"mod_col_{period}_{phase}", (coords.remainder(period) == phase)[None, :].expand(TILE, TILE))
+
+    centers = torch.linspace(-0.75, 0.75, 4)
+    for cx in centers:
+        for cy in centers:
+            for sigma in (0.2, 0.4, 0.8, 1.6):
+                radial = ((xx - cx).square() + (yy - cy).square()) / (2 * sigma * sigma)
+                add(f"rbf_{float(cx):+.2f}_{float(cy):+.2f}_{sigma:.1f}", torch.exp(-radial))
+
+    if len(candidates) < 500:
+        raise AssertionError(f"equation dictionary only contains {len(candidates)} candidates")
+    candidates = candidates[:500]
+    names = [{"id": i, "name": name} for i, (name, _) in enumerate(candidates)]
+    basis = torch.stack([values for _, values in candidates]).contiguous()
+    return basis, names
+
+
+def discover_shared_equations(
+    residual_matrix: torch.Tensor,
+    max_equations: int = 32,
+    top_candidates: int = 128,
+) -> tuple[torch.Tensor, list[dict], list[float], int]:
+    basis, metadata = build_shared_equation_dictionary()
+    count, value_count = residual_matrix.shape
+    flat_index = torch.arange(value_count)
+    validation_mask = flat_index.remainder(5) == 0
+    train_mask = ~validation_mask
+    train_basis = basis[:, train_mask]
+    validation_basis = basis[:, validation_mask]
+    train_norm = train_basis.square().sum(dim=1).clamp_min(1e-12)
+    validation_norm = validation_basis.square().sum(dim=1)
+
+    train_dot = residual_matrix[:, train_mask] @ train_basis.T
+    initial_coeff = (train_dot / train_norm[None, :]).to(torch.float16).float()
+    validation_dot = residual_matrix[:, validation_mask] @ validation_basis.T
+    initial_gain = (
+        2 * initial_coeff * validation_dot
+        - initial_coeff.square() * validation_norm[None, :]
+    ).sum(dim=0)
+    top = torch.topk(initial_gain, k=min(top_candidates, basis.shape[0])).indices.tolist()
+
+    current = residual_matrix.clone()
+    selected_basis = []
+    selected_metadata = []
+    selected_gains = []
+    for candidate_index in top:
+        equation = basis[candidate_index]
+        train_equation = equation[train_mask]
+        validation_equation = equation[validation_mask]
+        coefficient = (
+            current[:, train_mask] @ train_equation
+        ) / train_norm[candidate_index]
+        coefficient = coefficient.to(torch.float16).float()
+        validation_dot = current[:, validation_mask] @ validation_equation
+        gain = (
+            2 * coefficient * validation_dot
+            - coefficient.square() * validation_norm[candidate_index]
+        ).sum()
+        if not torch.isfinite(gain) or float(gain) <= 0:
+            continue
+        current -= coefficient[:, None] * equation[None, :]
+        selected_basis.append(equation)
+        selected_metadata.append(metadata[candidate_index])
+        selected_gains.append(float(gain))
+        if len(selected_basis) >= max_equations:
+            break
+
+    if not selected_basis:
+        return torch.empty((0, value_count)), [], [], basis.shape[0]
+    return torch.stack(selected_basis), selected_metadata, selected_gains, basis.shape[0]
+
+
+def evaluate_shared_equation_checkpoint(
+    equation_basis: torch.Tensor,
+    equation_metadata: list[dict],
+    residual_matrix: torch.Tensor,
+    tile_local_bases: list[torch.Tensor],
+    tile_raw_residuals: list[torch.Tensor],
+    tile_residuals: list[bytes],
+    tile_residual_tensors: list[torch.Tensor],
+    tile_degrees: list[int],
+    positions: torch.Tensor,
+    weight: torch.Tensor,
+    validation_x: torch.Tensor,
+    local_coeff_z: bytes,
+) -> dict:
+    count, value_count = residual_matrix.shape
+    equation_count = equation_basis.shape[0]
+    if equation_count:
+        gram = equation_basis @ equation_basis.T
+        coefficients = (
+            residual_matrix @ equation_basis.T
+        ) @ torch.linalg.pinv(gram)
+        coefficients16 = coefficients.to(torch.float16)
+        shared_matrix = coefficients16.float() @ equation_basis
+    else:
+        coefficients16 = torch.empty((count, 0), dtype=torch.float16)
+        shared_matrix = torch.zeros_like(residual_matrix)
+
+    effective_coefficients = coefficients16.clone()
+    matrix_hat = torch.empty_like(weight)
+    residual_payloads = []
+    native_fallbacks = 0
+    shared_tiles = 0
+    for index, (tr, tc) in enumerate(positions.tolist()):
+        base = tile_local_bases[index]
+        original_residual = tile_raw_residuals[index]
+        original_tile = weight[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE]
+        shared = shared_matrix[index].reshape(TILE, TILE)
+        residual_target = original_residual - shared
+        residual_hat, residual_payload, _ = quantize_e2m1(residual_target)
+        decoded = decode_e2m1(residual_payload, (TILE, TILE))
+        candidate_tile = base + shared + decoded
+        weight_error = relative_error(candidate_tile, original_tile)
+        if weight_error <= TILE_LIMIT:
+            generator = torch.Generator().manual_seed(SEED + 500000 + index)
+            x = torch.randn((96, TILE), generator=generator)
+            activation_error = relative_error(
+                F.linear(x, candidate_tile), F.linear(x, original_tile)
+            )
+        else:
+            activation_error = 1.0
+        if weight_error <= TILE_LIMIT and activation_error <= TILE_LIMIT:
+            tile_hat = candidate_tile
+            residual_payloads.append(b"E" + residual_payload)
+            shared_tiles += int(equation_count > 0)
+        else:
+            effective_coefficients[index].zero_()
+            tile_hat = base + tile_residual_tensors[index]
+            residual_payloads.append(tile_residuals[index])
+            native_fallbacks += int(tile_residuals[index][:1] == b"N")
+        matrix_hat[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE] = tile_hat
+
+    weight_error = relative_error(matrix_hat, weight)
+    activation_error = relative_error(
+        F.linear(validation_x, matrix_hat), F.linear(validation_x, weight)
+    )
+    residual_stream = b"".join(residual_payloads)
+    residual_z = zlib.compress(residual_stream, level=9)
+
+    metadata_payload = json.dumps(equation_metadata, separators=(",", ":")).encode()
+    metadata_z = zlib.compress(metadata_payload, level=9) if metadata_payload else b""
+    coeff_payload = (
+        b"MORPHEQ1" + struct.pack("<II", count, equation_count)
+        + effective_coefficients.contiguous().view(torch.uint8).numpy().tobytes()
+    ) if equation_count else b""
+    coeff_z = zlib.compress(coeff_payload, level=9) if coeff_payload else b""
+    total_payload = (
+        b"MORPHSHR2"
+        + struct.pack("<IIII", len(local_coeff_z), len(metadata_z), len(coeff_z), len(residual_z))
+        + local_coeff_z + metadata_z + coeff_z + residual_z
+    )
+    return {
+        "global_degree": None,
+        "shared_residual_rank": 0,
+        "weight_error": weight_error,
+        "activation_error": activation_error,
+        "shared_equation_bytes_zlib": len(metadata_z) + len(coeff_z),
+        "shared_residual_factor_bytes_zlib": 0,
+        "residual_bytes_zlib": len(residual_z),
+        "total_bytes": len(total_payload),
+        "shared_meta": {
+            "shared_equations": equation_count,
+            "shared_equation_parameters": int(effective_coefficients.numel()),
+            "tile_coefficient_deltas": sum((d + 1) * (d + 2) // 2 for d in tile_degrees),
+        },
+        "shared_residual_tiles": shared_tiles,
+        "native_exact_fallback_tiles": native_fallbacks,
+        "representation": "500-candidate symbolic equations shared across tiles",
+        "equation_metadata": equation_metadata,
+    }
+
+
 def main() -> None:
     torch.set_num_threads(1)
     torch.manual_seed(SEED)
