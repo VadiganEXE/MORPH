@@ -79,3 +79,15 @@ bound, or find a basis with substantially greater concentration.
 some equation families, but none of the tested representations compresses
 below the already-quantized native MXFP4 storage. No full-expert compression
 claim is made.
+
+## 2-D Haar-wavelet equations
+
+A second fixed orthonormal basis was tested on the same ten tiles. Its
+results were effectively identical to the DCT basis: mean weight/output
+errors were 74.8%/74.6% at 5% equation coverage, 9.2%/9.3% at 70%, and
+2.3%/2.3% at 85%. It met the 5% error target at 85% and 95% coverage, but
+encoded sizes were again 137.6–150.4 KiB versus 34.8 KiB native MXFP4.
+Haar did not improve compression.
+
+- Haar benchmark workflow: https://github.com/VadiganEXE/MORPH/actions/runs/49681565915
+- Source: `benchmarks/kimi_progressive_haar.py`
