@@ -55,7 +55,7 @@ def read_native_expert(expert: int) -> tuple[np.ndarray, np.ndarray]:
     bundle = f"bundles/expert-{expert:02d}.safetensors"
     key = (
         f"language_model.model.layers.{LAYER}.block_sparse_moe."
-        f"experts.0.{PROJECTION}"
+        f"experts.{expert}.{PROJECTION}"
     )
     # Isolate each large bundle in a temporary cache so the runner only needs
     # enough disk for one 1.6 GB bundle at a time.
