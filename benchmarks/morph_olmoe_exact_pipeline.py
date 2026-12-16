@@ -12,6 +12,9 @@ SHARD = "model-00001-of-00006.safetensors"
 KEY = "model.layers.0.mlp.experts.0.gate_proj.weight"
 SEED = 20261216
 ERROR_LIMIT = 0.0095
+# Reserve activation-error headroom: weight-space tolerance alone slightly
+# underestimates the output error after multiplication by calibration inputs.
+WEIGHT_SEARCH_LIMIT = 0.0093
 LEVEL = 15
 TILE_SIZES = (64, 128, 256, 512, 1024, 2048)
 MODEL_K = (0, 1, 2, 4, 8, 16, 32, 64, 128)
@@ -89,7 +92,7 @@ def tolerance_for(diff, quant_error, weight_norm):
     unique, first = np.unique(ds, return_index=True)
     increments = np.add.reduceat(ds * ds - qs * qs, first)
     total = float(np.dot(q, q)) + np.cumsum(increments, dtype=np.float64)
-    budget = (ERROR_LIMIT * max(weight_norm, 1e-30)) ** 2
+    budget = (WEIGHT_SEARCH_LIMIT * max(weight_norm, 1e-30)) ** 2
     valid = np.flatnonzero(total <= budget)
     return 0.0 if valid.size == 0 else float(unique[valid[-1]])
 
