@@ -151,7 +151,6 @@ def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
     reconstructed[matched]=pred[matched]
     residual_idx=np.flatnonzero(~matched).astype(np.uint32)
     residual_vals=x[~matched]
-    error=rel_l2(x,reconstructed)
     owner_bits=max(1,math.ceil(math.log2(len(steps))))
     kbits=max(1,int(math.ceil(math.log2(int(max(maxk))+1))))
     bank=bytearray()
@@ -175,8 +174,9 @@ def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
     decoded=decode_payload(payload,x.dtype)
     if not np.array_equal(decoded[~matched],x[~matched]):
         raise AssertionError("serialized exact residual round-trip failed")
-    if rel_l2(x,decoded)>ERROR_BUDGET+1e-12:
-        raise AssertionError("serialized decoder exceeded relative L2 error budget")
+    error=rel_l2(x,decoded)
+    if error>ERROR_BUDGET+1e-12:
+        raise AssertionError(f"serialized decoder exceeded relative L2 error budget: {error:.8f}")
     return {
       "mode":mode,"tolerance":float(tolerance),"hit_count":int(matched.sum()),
       "hit_rate":float(matched.mean()),"residual_count":int((~matched).sum()),
