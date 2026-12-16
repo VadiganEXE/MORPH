@@ -22,7 +22,7 @@ from kimi_real_weights import BUNDLE, LAYERS_AND_PROJECTIONS, REPO, decode_mxfp4
 from morph import fit_equation_cover
 
 ERROR_LIMIT = 0.05
-MAX_EQUATIONS = 32
+MAX_EQUATIONS = 64
 TARGET_EXPLAINED_ENERGY = 1.0 - ERROR_LIMIT**2
 SEED = 20261216
 
