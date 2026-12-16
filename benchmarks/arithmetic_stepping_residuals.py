@@ -186,10 +186,10 @@ def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
       "zlib_bytes":len(zlib.compress(payload,9)),"zstd_bytes":len(ZC.compress(payload)),
       "relative_l2_error":error,"decoder_residual_exact":bool(np.array_equal(decoded[~matched],x[~matched])),"serialized_decoder_validated":True,
       "equation_hits":[int(np.sum(matched & (owner==i))) for i in range(len(steps))],
-      "equation_hit_rates":[float(np.sum(matched & (owner==i))/max(1,np.sum(owner==i))) for i in range(len(steps))]
+      "equation_hit_rates":[float(np.sum(matched & (owner==i))/max(1,np.sum(owner==i))) for i in range(len(steps))],"equation_hit_rates_percent":[100.0*float(np.sum(matched & (owner==i))/max(1,np.sum(owner==i))) for i in range(len(steps))]
     }
 
-def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label):
+def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label, baseline_raw_bytes, baseline_zlib_bytes, baseline_zstd_bytes):
     x=np.asarray(x).reshape(-1)
     # Use exact 0 tolerance as control, then maximize tolerance under global 1% L2.
     results=[]
@@ -213,7 +213,7 @@ def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label):
                 best=make_payload(x,starts,steps,maxk,mode,0.0)
             results.append({"family":family,**best})
     return {"dataset":dataset,"tensor":tensor,"shape":list(shape),"source_dtype":dtype_label,
-      "values":int(x.size),"baseline_label":baseline_label,"results":results}
+      "values":int(x.size),"baseline_label":baseline_label,"baseline_raw_bytes":int(baseline_raw_bytes),"baseline_zlib_bytes":int(baseline_zlib_bytes),"baseline_zstd_bytes":int(baseline_zstd_bytes),"results":results}
 
 def load_olmoe():
     repo="allenai/OLMoE-1B-7B-0125"
