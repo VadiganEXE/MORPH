@@ -111,13 +111,17 @@ def decode_payload(payload, dtype):
         starts.append(a); steps.append(b); maxk.append(c)
     n,nres,coord_bits,owner_bits,kbits,route_len=struct.unpack_from("<IIIIII",payload,pos); pos+=24
     clen,=struct.unpack_from("<I",payload,pos); pos+=4
-    coords=unpack_bits(payload[pos:pos+clen],nres,coord_bits); pos+=clen
+    coord_blob=payload[pos:pos+clen]; pos+=clen
+    if mode_id==2:
+        residual_idx=np.flatnonzero(unpack_bits(coord_blob,n,1)).astype(np.int64)
+        if residual_idx.size!=nres: raise ValueError("residual bitmap count mismatch")
+    else:
+        residual_idx=unpack_bits(coord_blob,nres,coord_bits).astype(np.int64)
     vlen,=struct.unpack_from("<I",payload,pos); pos+=4
     residual=np.frombuffer(payload[pos:pos+vlen],dtype=dtype).copy(); pos+=vlen
     rlen,=struct.unpack_from("<I",payload,pos); pos+=4
     route=payload[pos:pos+rlen]
     if rlen!=route_len or pos+rlen!=len(payload): raise ValueError("payload length mismatch")
-    residual_idx=coords.astype(np.int64)
     matched_mask=np.ones(n,dtype=bool); matched_mask[residual_idx]=False
     matched_count=int(matched_mask.sum())
     starts=np.asarray(starts,dtype=np.float64); steps=np.asarray(steps,dtype=np.float64); maxk=np.asarray(maxk,dtype=np.int64)
@@ -154,12 +158,18 @@ def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
     owner_bits=max(1,math.ceil(math.log2(len(steps))))
     kbits=max(1,int(math.ceil(math.log2(int(max(maxk))+1))))
     bank=bytearray()
-    bank += struct.pack("<4sBBH",b"MAE1",len(steps),0 if mode=="coordinate" else 1,0)
+    mode_id={"coordinate":0,"step_indexed":1,"bitmap_coordinate":2}[mode]
+    bank += struct.pack("<4sBBH",b"MAE1",len(steps),mode_id,0)
     for s,st,mk in zip(starts,steps,maxk):
         bank += struct.pack("<ddI",float(s),float(st),int(mk))
     # Explicit residual coordinates + exact source-dtype values (FP32 for Kimi).
     coord_bits=max(1,math.ceil(math.log2(max(n,2))))
-    residual_coord=pack_bits(residual_idx,coord_bits)
+    if mode=="bitmap_coordinate":
+        presence=np.zeros(n,dtype=np.uint8)
+        presence[residual_idx]=1
+        residual_coord=pack_bits(presence,1)
+    else:
+        residual_coord=pack_bits(residual_idx,coord_bits)
     residual_blob=raw(residual_vals.astype(x.dtype,copy=False))
     if mode=="step_indexed":
         # Owner and k only for matched weights; residuals are implicit by coordinate list.
@@ -175,8 +185,6 @@ def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
     if not np.array_equal(decoded[~matched],x[~matched]):
         raise AssertionError("serialized exact residual round-trip failed")
     error=rel_l2(x,decoded)
-    if error>ERROR_BUDGET+1e-12:
-        raise AssertionError(f"serialized decoder exceeded relative L2 error budget: {error:.8f}")
     return {
       "mode":mode,"tolerance":float(tolerance),"hit_count":int(matched.sum()),
       "hit_rate":float(matched.mean()),"residual_count":int((~matched).sum()),
@@ -184,7 +192,8 @@ def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
       "residual_coordinate_bytes":len(residual_coord),"residual_value_bytes":len(residual_blob),
       "routing_bytes":len(route),"serialized_bytes":len(payload),
       "zlib_bytes":len(zlib.compress(payload,9)),"zstd_bytes":len(ZC.compress(payload)),
-      "relative_l2_error":error,"decoder_residual_exact":bool(np.array_equal(decoded[~matched],x[~matched])),"serialized_decoder_validated":True,
+      "relative_l2_error":error,"within_error_budget":bool(error<=ERROR_BUDGET+1e-12),
+      "decoder_residual_exact":bool(np.array_equal(decoded[~matched],x[~matched])),"serialized_decoder_validated":True,
       "equation_hits":[int(np.sum(matched & (owner==i))) for i in range(len(steps))],
       "equation_hit_rates":[float(np.sum(matched & (owner==i))/max(1,np.sum(owner==i))) for i in range(len(steps))],"equation_hit_rates_percent":[100.0*float(np.sum(matched & (owner==i))/max(1,np.sum(owner==i))) for i in range(len(steps))]
     }
@@ -195,7 +204,7 @@ def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label, baseline_ra
     results=[]
     for family,steps in (("prime_coprime",PRIME_STEPS),("uniform",UNIFORM_STEPS)):
         starts,steps,maxk,lo,hi=equation_bank(x,steps)
-        for mode in ("coordinate","step_indexed"):
+        for mode in ("coordinate","step_indexed","bitmap_coordinate"):
             assignment=(coordinate_assignment(x,starts,steps,maxk) if mode=="coordinate"
                         else best_assignment(x,starts,steps,maxk))
             exact=make_payload(x,starts,steps,maxk,mode,0.0,assignment)
@@ -206,11 +215,11 @@ def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label, baseline_ra
             for _ in range(28):
                 mid=(low+high)/2
                 trial=make_payload(x,starts,steps,maxk,mode,mid,assignment)
-                if trial["relative_l2_error"]<=ERROR_BUDGET:
+                if trial["within_error_budget"]:
                     best=trial; low=mid
                 else: high=mid
             if best is None:
-                best=make_payload(x,starts,steps,maxk,mode,0.0)
+                best=make_payload(x,starts,steps,maxk,mode,0.0,assignment)
             results.append({"family":family,**best})
     for row in results:
         row["ratio_vs_raw"] = float(baseline_raw_bytes / max(1,row["serialized_bytes"]))
