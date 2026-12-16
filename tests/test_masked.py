@@ -42,7 +42,7 @@ def test_masked_representation_overrides_wrong_predictions_with_absolute_values(
     assert report.mask_bytes == (weight.numel() + 7) // 8
     assert report.payload_bytes == (
         report.equation_bytes + report.svd_bytes + report.mask_bytes
-        + report.override_value_bytes + 4 * 4 + 28
+        + report.override_value_bytes + 3 * 4 + 28
     )
     print({
         "equations": len(report.equations),
