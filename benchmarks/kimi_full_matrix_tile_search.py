@@ -27,15 +27,13 @@ from kimi_tile_mixed_search import (
     output_relative_error,
     poly_features,
     fit_svd_polynomial_factors,
-    fit_piecewise_polynomial,
     fit_additive,
-    fit_dct_sparse,
     quantize_e2m1_residual,
     quantize_residual,
 )
 
 
-DEGREES = (1, 2, 3, 4, 5)
+DEGREES = (1, 2, 3)
 RESULT_SUFFIX = os.environ.get("MORPH_FULL_RESULT_SUFFIX", "")
 BATCH = 32
 SEED = 20261215
@@ -114,21 +112,12 @@ def evaluate_tile(
 ) -> dict:
     norm = float(tile.norm().clamp_min(1e-12))
     candidates = [("zero_base", torch.zeros_like(tile), 0)]
-    candidates.extend(residual_sequence_candidates(tile, prepared))
     for degree in DEGREES:
         base, base_bytes = polynomial_approximation(tile, degree, prepared)
         candidates.append((f"coordinate_polynomial_degree_{degree}", base, base_bytes))
 
     additive_base, additive_bytes = fit_additive(tile)
     candidates.append(("row_column_additive", additive_base, additive_bytes))
-
-    for grid, degree in ((2, 1), (2, 2)):
-        base, base_bytes = fit_piecewise_polynomial(tile, grid, degree)
-        candidates.append((f"piecewise_polynomial_grid_{grid}_degree_{degree}", base, base_bytes))
-
-    for fraction in (0.01, 0.02, 0.05, 0.10):
-        base, base_bytes = fit_dct_sparse(tile, fraction)
-        candidates.append((f"dct_sparse_{fraction:.2f}", base, base_bytes))
 
     svd_factors = torch.linalg.svd(tile, full_matrices=False)
     for rank, degree in ((2, 2), (2, 3), (2, 4), (4, 2)):
@@ -213,7 +202,7 @@ def main() -> None:
         "bundle": BUNDLE,
         "tile_size": TILE,
         "coverage": "every tile in each full source matrix; no tile sampling",
-        "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "coordinate_polynomial_degree_4", "coordinate_polynomial_degree_5", "svd2_polynomial_factors_degree_2", "svd2_polynomial_factors_degree_3", "svd2_polynomial_factors_degree_4", "svd4_polynomial_factors_degree_2", "row_column_additive", "piecewise_polynomial_grid_2_degree_1", "piecewise_polynomial_grid_2_degree_2", "dct_sparse_0.01", "dct_sparse_0.02", "dct_sparse_0.05", "dct_sparse_0.10", "polynomial_degree_1_then_dct_0.01", "polynomial_degree_1_then_dct_0.02", "polynomial_degree_1_then_dct_0.05", "polynomial_degree_1_then_dct_0.10"],
+        "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "svd2_polynomial_factors_degree_2", "svd2_polynomial_factors_degree_3", "svd2_polynomial_factors_degree_4", "svd4_polynomial_factors_degree_2", "row_column_additive"],
         "residual_format": "Compare E2M1 4-bit codes and signed 1-bit/2-bit/3-bit codes; E8M0 group-of-32 scales; zlib level 9 only when smaller",
         "error_limit": ERROR_LIMIT,
         "activation_test": f"{BATCH} seeded Gaussian vectors per tile; synthetic activation distribution, not model-captured activations",
