@@ -12,9 +12,9 @@ from typing import Any, Iterable
 import torch
 from torch import Tensor
 
-def equation_grid(shape: tuple[int, int], spec: dict[str, Any], device="cpu") -> Tensor:
+def equation_grid(shape: tuple[int, int], spec: dict[str, Any], device="cpu", row_start: int = 0) -> Tensor:
     rows_n, cols_n = shape
-    r = torch.arange(rows_n, device=device, dtype=torch.float32)[:, None]
+    r = (torch.arange(rows_n, device=device, dtype=torch.float32) + row_start)[:, None]
     c = torch.arange(cols_n, device=device, dtype=torch.float32)[None, :]
     idx = r * cols_n + c
     out = torch.zeros((rows_n, cols_n), device=device, dtype=torch.float32)
@@ -149,7 +149,7 @@ def vector_matmul(x: Tensor, residual: Tensor, metadata: dict[str, Any], row_blo
     for first in range(0, out_features, row_block):
         last = min(first + row_block, out_features)
         for row in range(first, last):
-            eq = equation_grid((1, in_features), spec, x.device)[0]
+            eq = equation_grid((1, in_features), spec, x.device, row_start=row)[0]
             miss = (r[row] != 0) | torch.signbit(r[row])
             nz = torch.nonzero(miss, as_tuple=False).flatten()
             value = flat @ eq
