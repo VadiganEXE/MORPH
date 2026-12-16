@@ -1668,6 +1668,53 @@ def main() -> None:
         ):
             best = symbolic_candidate
 
+    residual_matrix = torch.stack(tile_raw_residuals).reshape(count, -1).float()
+    for dictionary_size in (16, 32, 64):
+        dictionary, tile_norms = train_shared_tile_dictionary(
+            residual_matrix, dictionary_size, iterations=4
+        )
+        normalized_tiles = residual_matrix / tile_norms[:, None]
+        ids4, coefficients4 = sparse_code_tiles(normalized_tiles, dictionary, terms=4)
+        for terms in (1, 2, 4):
+            dictionary_candidate = evaluate_shared_dictionary_checkpoint(
+                dictionary,
+                tile_norms,
+                ids4[:, :terms].contiguous(),
+                coefficients4[:, :terms].contiguous(),
+                dictionary_size,
+                terms,
+                tile_local_bases,
+                tile_raw_residuals,
+                tile_residuals,
+                tile_residual_tensors,
+                tile_degrees,
+                positions,
+                weight,
+                validation_x,
+                local_coeff_z,
+            )
+            dictionary_candidate["equation_candidate_count"] = equation_candidate_count
+            print(json.dumps({
+                "stage": "shared_dictionary_trial",
+                "dictionary_size": dictionary_size,
+                "terms_per_tile": terms,
+                "weight_error": dictionary_candidate["weight_error"],
+                "activation_error": dictionary_candidate["activation_error"],
+                "total_bytes": dictionary_candidate["total_bytes"],
+                "residual_bytes_zlib": dictionary_candidate["residual_bytes_zlib"],
+                "dictionary_bytes_zlib": dictionary_candidate["shared_residual_factor_bytes_zlib"],
+                "valid": (
+                    dictionary_candidate["weight_error"] <= ERROR_LIMIT
+                    and dictionary_candidate["activation_error"] <= ERROR_LIMIT
+                ),
+            }), flush=True)
+            if (
+                dictionary_candidate["weight_error"] <= ERROR_LIMIT
+                and dictionary_candidate["activation_error"] <= ERROR_LIMIT
+                and (best is None or dictionary_candidate["total_bytes"] < best["total_bytes"])
+            ):
+                best = dictionary_candidate
+
     if best is None:
         raise RuntimeError("No shared-equation representation met both 5% error limits")
     native = bytes(packed.untyped_storage()) + bytes(scales.untyped_storage())
@@ -1703,6 +1750,8 @@ def main() -> None:
         "equations_discovered": len(equation_metadata),
         "selected_equation_metadata": best.get("equation_metadata", []),
         "selected_equation_validation_gains": best.get("equation_validation_gains", []),
+        "selected_dictionary_size": best.get("dictionary_size", 0),
+        "selected_dictionary_terms_per_tile": best.get("dictionary_terms_per_tile", 0),
         "shared_equations": best["shared_meta"]["shared_equations"],
         "shared_equation_parameters": best["shared_meta"]["shared_equation_parameters"],
         "tile_coefficient_deltas": best["shared_meta"]["tile_coefficient_deltas"],
