@@ -107,9 +107,9 @@ def decode_e2m1(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
 def decode_coefficients(
     payload: bytes, tile_positions: torch.Tensor, grid_shape: tuple[int, int]
 ) -> tuple[list[int], torch.Tensor]:
-    if payload[:8] != b"MORPHSHR1":
+    if payload[:9] != b"MORPHSHR1":
         raise ValueError("invalid shared coefficient payload magic")
-    offset = 8
+    offset = 9
     tile_count, _global_degree, rows, cols = struct.unpack_from("<IIII", payload, offset)
     offset += 16
     if tile_count != tile_positions.shape[0] or (rows, cols) != grid_shape:
