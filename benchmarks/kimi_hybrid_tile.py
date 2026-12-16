@@ -1,4 +1,4 @@
-"""Benchmark SVD + equations + sparse corrections on a real Kimi MXFP4 tile."""
+"""Benchmark SVD + equations + sparse corrections on a real Kimi MXFP4 tile (v2)."""
 from __future__ import annotations
 
 import json
