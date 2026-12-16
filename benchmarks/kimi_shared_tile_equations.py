@@ -235,6 +235,118 @@ def quantize_signed_residual_with_corrections(
     return restored.reshape_as(residual), payload
 
 
+
+def pack_indices12(indices: torch.Tensor) -> bytes:
+    values = indices.reshape(-1).to(torch.int64).tolist()
+    out = bytearray()
+    for i in range(0, len(values), 2):
+        a = int(values[i])
+        if i + 1 < len(values):
+            b = int(values[i + 1])
+            out.extend((
+                a & 0xFF,
+                ((a >> 8) & 0x0F) | ((b & 0x0F) << 4),
+                (b >> 4) & 0xFF,
+            ))
+        else:
+            out.extend((a & 0xFF, (a >> 8) & 0x0F))
+    return bytes(out)
+
+
+def unpack_indices12(payload: bytes, count: int) -> torch.Tensor:
+    expected = (count * 12 + 7) // 8
+    if len(payload) != expected:
+        raise ValueError("invalid 12-bit sparse index payload length")
+    values = []
+    offset = 0
+    for _ in range(count // 2):
+        b0, b1, b2 = payload[offset:offset + 3]
+        offset += 3
+        values.append(b0 | ((b1 & 0x0F) << 8))
+        values.append((b1 >> 4) | (b2 << 4))
+    if count % 2:
+        b0, b1 = payload[offset:offset + 2]
+        values.append(b0 | ((b1 & 0x0F) << 8))
+    return torch.tensor(values, dtype=torch.long)
+
+
+def build_sparse_correction(
+    residual: torch.Tensor,
+    tile: torch.Tensor,
+    base: torch.Tensor,
+    quantized: torch.Tensor,
+    signed_payload: bytes,
+    bits: int,
+    activations: torch.Tensor,
+) -> tuple[torch.Tensor, bytes] | None:
+    error = (residual.float() - quantized.float()).reshape(-1)
+    _, sorted_indices = torch.sort(error.abs(), descending=True)
+    sorted_error = error[sorted_indices]
+    correction16 = sorted_error.to(torch.float16)
+    correction_rounding = (sorted_error - correction16.float()).square()
+    remaining_energy = (
+        error.square().sum()
+        - torch.cumsum(sorted_error.square() - correction_rounding, dim=0)
+    ).clamp_min(0)
+    target = (TILE_LIMIT * 0.90 * tile.float().norm()).square()
+    candidates = torch.nonzero(remaining_energy <= target, as_tuple=False)
+    if candidates.numel() == 0:
+        return None
+    k = int(candidates[0, 0]) + 1
+    chosen = None
+    while k <= TILE*TILE:
+        indices = sorted_indices[:k]
+        values16 = error[indices].to(torch.float16)
+        corrected = quantized.float().reshape(-1).clone()
+        corrected[indices] += values16.float()
+        corrected = corrected.reshape(TILE, TILE)
+        reconstructed = base + corrected
+        weight_error = relative_error(reconstructed, tile)
+        activation_error = relative_error(
+            F.linear(activations, reconstructed), F.linear(activations, tile)
+        )
+        if weight_error <= TILE_LIMIT and activation_error <= TILE_LIMIT:
+            chosen = (corrected, indices, values16)
+            break
+        if k == TILE*TILE:
+            break
+        k = min(TILE*TILE, k + max(16, TILE*TILE // 100))
+    if chosen is None:
+        return None
+    corrected, indices, values16 = chosen
+    index_payload = pack_indices12(indices)
+    value_payload = values16.contiguous().view(torch.uint8).numpy().tobytes()
+    payload = (
+        bytes([bits]) + struct.pack("<H", int(indices.numel()))
+        + signed_payload + index_payload + value_payload
+    )
+    return corrected, payload
+
+
+def decode_sparse_residual(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
+    if len(payload) < 3:
+        raise ValueError("truncated sparse residual payload")
+    bits = payload[0]
+    count = struct.unpack_from("<H", payload, 1)[0]
+    values_count = math.prod(shape)
+    packed_size = (values_count * bits + 7) // 8
+    scale_count = values_count // 32
+    base_size = packed_size + scale_count
+    index_size = (count * 12 + 7) // 8
+    value_size = count * 2
+    if len(payload) != 3 + base_size + index_size + value_size:
+        raise ValueError("sparse residual payload length mismatch")
+    base = decode_signed_residual(payload[3:3 + base_size], shape, bits).reshape(-1)
+    index_start = 3 + base_size
+    indices = unpack_indices12(payload[index_start:index_start + index_size], count)
+    values_start = index_start + index_size
+    values = torch.frombuffer(
+        bytearray(payload[values_start:]), dtype=torch.float16
+    ).clone().float()
+    base[indices] += values
+    return base.reshape(shape)
+
+
 def decode_e2m1(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
     count = math.prod(shape)
     packed_size = (count + 1) // 2
@@ -266,6 +378,18 @@ def validate_residual_codecs() -> None:
         decoded = decode_signed_residual(payload, (TILE, TILE), bits)
         if not torch.equal(reconstructed, decoded):
             raise AssertionError(f"{bits}-bit residual codec round-trip failed")
+        indices = torch.randperm(TILE*TILE, generator=generator)[:73]
+        corrections = torch.randn((73,), generator=generator).to(torch.float16)
+        sparse_payload = (
+            bytes([bits]) + struct.pack("<H", 73) + payload
+            + pack_indices12(indices)
+            + corrections.contiguous().view(torch.uint8).numpy().tobytes()
+        )
+        sparse_decoded = decode_sparse_residual(sparse_payload, (TILE, TILE))
+        expected = decoded.reshape(-1).clone()
+        expected[indices] += corrections.float()
+        if not torch.equal(sparse_decoded.reshape(-1), expected):
+            raise AssertionError(f"{bits}-bit sparse correction codec round-trip failed")
         corrected, corrected_payload = quantize_signed_residual_with_corrections(
             sample, bits, 0.02
         )
@@ -327,6 +451,8 @@ def decode_tile_residual(
     if payload[:1] == b"Q":
         bits = payload[1]
         return decode_signed_residual(payload[2:], shape, bits)
+    if payload[:1] == b"S":
+        return decode_sparse_residual(payload[1:], shape)
     if payload[:1] == b"N":
         packed_size = packed_tile.numel()
         scale_size = scales_tile.numel()
@@ -465,10 +591,20 @@ def main() -> None:
                     2: (0.01, 0.025, 0.05),
                     3: (0.005, 0.01, 0.02),
                 }
+                generator = torch.Generator().manual_seed(SEED + tile_index * 13 + degree)
+                x = torch.randn((96, TILE), generator=generator)
                 for bits in (1, 2, 3):
                     signed_hat, signed_payload = quantize_signed_residual(residual, bits)
                     tagged = b"Q" + bytes([bits]) + signed_payload
                     residual_options.append((tagged, signed_hat, f"signed_{bits}bit"))
+                    sparse = build_sparse_correction(
+                        residual, tile, base, signed_hat, signed_payload, bits, x
+                    )
+                    if sparse is not None:
+                        sparse_hat, sparse_payload = sparse
+                        residual_options.append((
+                            b"S" + sparse_payload, sparse_hat, f"sparse_{bits}bit"
+                        ))
                     for fraction in correction_fractions[bits]:
                         corrected_hat, corrected_payload = quantize_signed_residual_with_corrections(
                             residual, bits, fraction
@@ -481,8 +617,6 @@ def main() -> None:
                 for tagged_payload, residual_hat, quantizer_name in residual_options:
                     reconstructed = base + residual_hat
                     werr = relative_error(reconstructed, tile)
-                    generator = torch.Generator().manual_seed(SEED + tile_index * 13 + degree)
-                    x = torch.randn((96, TILE), generator=generator)
                     oerr = relative_error(F.linear(x, reconstructed), F.linear(x, tile))
                     terms = coeff16.numel()
                     encoded = len(tagged_payload) + terms * 2 + 12
@@ -765,6 +899,9 @@ def main() -> None:
             "signed_1bit": sum(1 for p in tile_residuals if p[:2] == b"Q\x01"),
             "signed_2bit": sum(1 for p in tile_residuals if p[:2] == b"Q\x02"),
             "signed_3bit": sum(1 for p in tile_residuals if p[:2] == b"Q\x03"),
+            "sparse_1bit": sum(1 for p in tile_residuals if p[:2] == b"S\x01"),
+            "sparse_2bit": sum(1 for p in tile_residuals if p[:2] == b"S\x02"),
+            "sparse_3bit": sum(1 for p in tile_residuals if p[:2] == b"S\x03"),
         },
         "native_exact_fallback_tiles": best["native_exact_fallback_tiles"],
         "selected_global_degree": best["global_degree"],
