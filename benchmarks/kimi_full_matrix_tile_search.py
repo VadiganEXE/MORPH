@@ -60,17 +60,31 @@ def polynomial_approximation(
 def estimate_base_macs(method: str, n: int) -> int:
     if method == "zero_base":
         return 0
+    if method == "row_column_additive":
+        return 4 * n
     if method.startswith("coordinate_polynomial_degree_"):
         degree = int(method.rsplit("_", 1)[1])
         terms = (degree + 1) * (degree + 2) // 2
-        # Compute input moments and combine them across output coordinates.
         return 2 * terms * n
+    if method.startswith("piecewise_polynomial_grid_"):
+        parts = method.split("_")
+        grid = int(parts[3])
+        degree = int(parts[-1])
+        terms = (degree + 1) * (degree + 2) // 2
+        return 2 * grid * terms * n
+    if method.startswith("dct_sparse_"):
+        fraction = float(method.rsplit("_", 1)[1])
+        return 2 * n * math.ceil(n * n * fraction)
     if method.startswith("svd"):
         parts = method.split("_")
         rank = int(parts[0][3:])
         degree = int(parts[-1])
-        # Generate both factor vectors from polynomial coefficients, then apply rank-r factors.
         return 2 * rank * n * (degree + 3)
+    if method.startswith("polynomial_degree_1_then_dct_"):
+        fraction = float(method.rsplit("_", 1)[1])
+        polynomial_macs = 2 * 3 * n
+        dct_macs = 2 * n * math.ceil(n * n * fraction)
+        return polynomial_macs + dct_macs
     return 0
 
 
