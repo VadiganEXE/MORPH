@@ -56,16 +56,17 @@ def unpack_bits(data,count,bits):
 
 def choose_starts(x, steps, phases=128):
     lo,hi=float(np.min(x)),float(np.max(x))
+    sample=x if x.size<=100000 else x[np.linspace(0,x.size-1,100000,dtype=np.int64)]
     starts=[]
     for step in steps:
-        # Optimize phase by minimizing aggregate squared distance to this grid.
+        # Optimize phase on a deterministic representative sample.
         phase=np.linspace(0,step,phases,endpoint=False)
         best=None
         for p in phase:
             start=lo+p
-            k=np.rint((x-start)/step)
+            k=np.rint((sample-start)/step)
             y=np.clip(start+step*k,lo,hi)
-            score=float(np.mean((x-y)**2))
+            score=float(np.mean((sample-y)**2))
             if best is None or score<best[0]: best=(score,start)
         starts.append(best[1])
     return np.asarray(starts,dtype=np.float64)
@@ -137,9 +138,11 @@ def decode_payload(payload, dtype):
     return decoded
 
 
-def make_payload(x, starts, steps, maxk, mode, tolerance):
+def make_payload(x, starts, steps, maxk, mode, tolerance, assignment=None):
     n=x.size
-    if mode=="step_indexed":
+    if assignment is not None:
+        pred,owner,k,abs_err=assignment
+    elif mode=="step_indexed":
         pred,owner,k,abs_err=best_assignment(x,starts,steps,maxk)
     else:
         pred,owner,k,abs_err=coordinate_assignment(x,starts,steps,maxk)
@@ -193,14 +196,16 @@ def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label):
     for family,steps in (("prime_coprime",PRIME_STEPS),("uniform",UNIFORM_STEPS)):
         starts,steps,maxk,lo,hi=equation_bank(x,steps)
         for mode in ("coordinate","step_indexed"):
-            exact=make_payload(x,starts,steps,maxk,mode,0.0)
+            assignment=(coordinate_assignment(x,starts,steps,maxk) if mode=="coordinate"
+                        else best_assignment(x,starts,steps,maxk))
+            exact=make_payload(x,starts,steps,maxk,mode,0.0,assignment)
             results.append({"family":family,**exact})
             # Monotone search for largest tolerance still satisfying global L2 budget.
             low,high=0.0,float(np.max(np.abs(x)))*2+1e-12
             best=None
             for _ in range(28):
                 mid=(low+high)/2
-                trial=make_payload(x,starts,steps,maxk,mode,mid)
+                trial=make_payload(x,starts,steps,maxk,mode,mid,assignment)
                 if trial["relative_l2_error"]<=ERROR_BUDGET:
                     best=trial; low=mid
                 else: high=mid
@@ -258,7 +263,7 @@ def main():
     kimi_native_zstd=len(ZC.compress(kmeta["native_payload"]))
     all_results["kimi_native_tile"]=evaluate(kimi,"native MXFP4/E8M0 dequantized FP32 exact reference",
       "Kimi K3.1 Pro","layer1.expert0.w1",(128,128),
-      f"native MXFP4+E8M0={kmeta['native_payload_bytes']} bytes; FP32-dequant zstd={kbase_z}")
+      f"native MXFP4+E8M0 raw={kmeta['native_payload_bytes']} bytes; zlib={kimi_native_zlib} (historical target 7,993); zstd={kimi_native_zstd}; FP32-dequant zstd={kbase_z}")
     out={"method":"bounded arithmetic stepping equations + exact residual overrides",
       "equation_count":M,"prime_steps":PRIME_STEPS.tolist(),"uniform_steps":UNIFORM_STEPS.tolist(),
       "relative_l2_error_budget":ERROR_BUDGET,"zero_equation_control":"raw source payload; raw and zstd baselines are recorded per tensor","results":all_results}
