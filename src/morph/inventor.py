@@ -269,9 +269,7 @@ def _fit(
         validation_r2=valid_r2,
         complexity=_count(structure),
     )
-    # Exact compact binary accounting: AST opcodes + float64 constants + affine.
-    estimated_bytes = _count(structure) * 2 + len(constants) * 8 + 16
-    return equation, prediction.detach(), estimated_bytes
+    return equation, prediction.detach(), len(encode_equation(equation))
 
 
 def _coordinate_grid(shape: tuple[int, int], dtype: torch.dtype) -> Tensor:
@@ -374,7 +372,7 @@ def invent_equations(
         residual -= prediction
         reconstruction += prediction
         equations.append(equation)
-        equation_bytes += encoded_bytes
+        equation_bytes += encoded_bytes + 4  # uint32 record length
         # Stop if held-out residual is already within requested relative error.
         validation_relative = math.sqrt(float(residual[valid].square().sum()) /
                                         max(float(target0[valid].square().sum()), 1e-30))
