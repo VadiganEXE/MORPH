@@ -38,7 +38,7 @@ def main() -> None:
         "bundle": BUNDLE,
         "tile_shape": [TILE, TILE],
         "targets_explained_energy": list(TARGETS),
-        "method": "one greedy fit per tile; residual peeled incrementally and retained",
+        "method": "one greedy fit per tile; residual peeled incrementally and retained; seven ordered energy checkpoints",
         "matrices": [],
     }
 
