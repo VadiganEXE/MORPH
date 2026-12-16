@@ -14,6 +14,17 @@ def test_invents_unseen_sinusoidal_equation_and_reduces_residual():
         weight, max_equations=2, population_size=28, generations=3,
         optimization_steps=120, min_validation_r2=0.02, seed=7,
     )
+    print({
+        "discovered_equations": [equation.expression for equation in report.equations],
+        "candidate_count": report.candidate_count,
+        "validation_error": report.validation_error,
+        "equation_bytes": report.equation_bytes,
+        "residual_bytes": report.residual_bytes,
+        "represented_bytes": report.represented_bytes,
+        "original_bytes": report.original_bytes,
+        "storage_ratio": report.storage_ratio,
+        "seconds": report.train_seconds,
+    })
     assert report.candidate_count > 0
     assert report.equations
     assert report.validation_error < 0.10
