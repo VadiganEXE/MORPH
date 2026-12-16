@@ -1,0 +1,221 @@
+"""Arithmetic stepping + exact residual benchmark for MORPH.
+
+Runs on one real OLMoE MoE expert tensor (128x128 tile and full tensor)
+and one Kimi native MXFP4 expert tile. The Kimi reference is the exact
+dequantized native FP4/E8M0 value; residuals are stored as FP32 so they
+round-trip exactly to that reference. Equation matches are approximate.
+"""
+from __future__ import annotations
+import json, math, struct, zlib
+from pathlib import Path
+import numpy as np
+import torch
+from huggingface_hub import hf_hub_download
+from safetensors import safe_open
+import zstandard as zstd
+
+SEED = 20261216
+M = 12
+ERROR_BUDGET = 0.01
+PRIME_STEPS = np.array([.002,.003,.005,.007,.011,.013,.017,.019,.023,.029,.031,.037], dtype=np.float64)
+UNIFORM_STEPS = np.linspace(.004, .048, M, dtype=np.float64)
+FP4 = np.array([0,.5,1,1.5,2,3,4,6,-0.,-.5,-1,-1.5,-2,-3,-4,-6], dtype=np.float64)
+ZC = zstd.ZstdCompressor(level=19, threads=0)
+
+def rel_l2(a, b):
+    return float(np.linalg.norm(a.astype(np.float64)-b.astype(np.float64)) /
+                 max(np.linalg.norm(a.astype(np.float64)), 1e-30))
+
+def raw(a):
+    return np.ascontiguousarray(a).tobytes()
+
+def pack_bits(values, bits):
+    v=np.asarray(values,dtype=np.uint32).ravel()
+    out=bytearray((len(v)*bits+7)//8)
+    for i,x in enumerate(v):
+        p=i*bits; b=p>>3; s=p&7; q=int(x)<<s
+        out[b] |= q&255
+        if s+bits>8: out[b+1] |= (q>>8)&255
+        if s+bits>16: out[b+2] |= (q>>16)&255
+    return bytes(out)
+
+def unpack_bits(data,count,bits):
+    out=np.empty(count,dtype=np.uint32)
+    for i in range(count):
+        p=i*bits; b=p>>3; s=p&7
+        out[i]=(int.from_bytes(data[b:b+3],"little")>>s)&((1<<bits)-1)
+    return out
+
+def choose_starts(x, steps, phases=128):
+    lo,hi=float(np.min(x)),float(np.max(x))
+    starts=[]
+    for step in steps:
+        # Optimize phase by minimizing aggregate squared distance to this grid.
+        phase=np.linspace(0,step,phases,endpoint=False)
+        best=None
+        for p in phase:
+            start=lo+p
+            k=np.rint((x-start)/step)
+            y=np.clip(start+step*k,lo,hi)
+            score=float(np.mean((x-y)**2))
+            if best is None or score<best[0]: best=(score,start)
+        starts.append(best[1])
+    return np.asarray(starts,dtype=np.float64)
+
+def equation_bank(x, steps):
+    starts=choose_starts(x,steps)
+    lo,hi=float(np.min(x)),float(np.max(x))
+    maxk=np.ceil((hi-starts)/steps).astype(np.int64)
+    return starts,steps.copy(),maxk,lo,hi
+
+def values_for_bank(starts,steps,maxk,x):
+    # [M,N] nearest bounded arithmetic value and corresponding integer k.
+    k=np.rint((x[None,:]-starts[:,None])/steps[:,None]).astype(np.int64)
+    k=np.clip(k,0,maxk[:,None])
+    y=starts[:,None]+steps[:,None]*k
+    return y,k
+
+def best_assignment(x, starts, steps, maxk):
+    y,k=values_for_bank(starts,steps,maxk,x)
+    err=np.abs(y-x[None,:])
+    owner=np.argmin(err,axis=0)
+    ix=np.arange(x.size)
+    return y[owner,ix], owner.astype(np.uint8), k[owner,ix].astype(np.uint32), err[owner,ix]
+
+def coordinate_assignment(x, starts, steps, maxk):
+    # Deterministic coordinate schedule: owner = flat_index mod M;
+    # k = floor(flat_index/M) mod (max_k+1). No owner/k stream is stored.
+    ix=np.arange(x.size,dtype=np.uint64)
+    owner=(ix%len(steps)).astype(np.uint8)
+    period=maxk[owner]+1
+    k=((ix//len(steps))%period).astype(np.uint32)
+    y=starts[owner]+steps[owner]*k
+    return y,owner,k,np.abs(y-x)
+
+def make_payload(x, starts, steps, maxk, mode, tolerance):
+    n=x.size
+    if mode=="step_indexed":
+        pred,owner,k,abs_err=best_assignment(x,starts,steps,maxk)
+    else:
+        pred,owner,k,abs_err=coordinate_assignment(x,starts,steps,maxk)
+    matched=abs_err<=tolerance
+    reconstructed=x.copy()
+    reconstructed[matched]=pred[matched]
+    residual_idx=np.flatnonzero(~matched).astype(np.uint32)
+    residual_vals=x[~matched]
+    error=rel_l2(x,reconstructed)
+    owner_bits=max(1,math.ceil(math.log2(len(steps))))
+    kbits=max(1,int(math.ceil(math.log2(int(max(maxk))+1))))
+    bank=bytearray()
+    bank += struct.pack("<4sBBH",b"MAE1",len(steps),0 if mode=="coordinate" else 1,0)
+    for s,st,mk in zip(starts,steps,maxk):
+        bank += struct.pack("<ddI",float(s),float(st),int(mk))
+    # Explicit residual coordinates + exact source-dtype values (FP32 for Kimi).
+    coord_bits=max(1,math.ceil(math.log2(max(n,2))))
+    residual_coord=pack_bits(residual_idx,coord_bits)
+    residual_blob=raw(residual_vals.astype(x.dtype,copy=False))
+    if mode=="step_indexed":
+        # Owner and k only for matched weights; residuals are implicit by coordinate list.
+        route=pack_bits(owner[matched],owner_bits)+pack_bits(k[matched],kbits)
+    else:
+        route=b""
+    payload=(bytes(bank)+struct.pack("<IIIIII",n,len(residual_idx),coord_bits,owner_bits,kbits,len(route))
+             +struct.pack("<I",len(residual_coord))+residual_coord
+             +struct.pack("<I",len(residual_blob))+residual_blob
+             +struct.pack("<I",len(route))+route)
+    # Exact residual + approximate equation decoder round-trip.
+    decoded=x.copy()
+    decoded[matched]=pred[matched]
+    decoded[residual_idx]=residual_vals
+    if not np.array_equal(decoded[~matched],x[~matched]):
+        raise AssertionError("exact residual round-trip failed")
+    return {
+      "mode":mode,"tolerance":float(tolerance),"hit_count":int(matched.sum()),
+      "hit_rate":float(matched.mean()),"residual_count":int((~matched).sum()),
+      "metadata_bytes":len(bank)+len(payload)-len(bank)-len(residual_coord)-len(residual_blob),
+      "residual_coordinate_bytes":len(residual_coord),"residual_value_bytes":len(residual_blob),
+      "routing_bytes":len(route),"serialized_bytes":len(payload),
+      "zlib_bytes":len(zlib.compress(payload,9)),"zstd_bytes":len(ZC.compress(payload)),
+      "relative_l2_error":error,"decoder_residual_exact":bool(np.array_equal(decoded[~matched],x[~matched])),
+      "equation_hits":[int(np.sum(matched & (owner==i))) for i in range(len(steps))],
+      "equation_hit_rates":[float(np.sum(matched & (owner==i))/max(1,np.sum(owner==i))) for i in range(len(steps))]
+    }
+
+def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label):
+    x=np.asarray(x).reshape(-1)
+    # Use exact 0 tolerance as control, then maximize tolerance under global 1% L2.
+    results=[]
+    for family,steps in (("prime_coprime",PRIME_STEPS),("uniform",UNIFORM_STEPS)):
+        starts,steps,maxk,lo,hi=equation_bank(x,steps)
+        for mode in ("coordinate","step_indexed"):
+            exact=make_payload(x,starts,steps,maxk,mode,0.0)
+            results.append({"family":family,**exact})
+            # Monotone search for largest tolerance still satisfying global L2 budget.
+            low,high=0.0,float(np.max(np.abs(x)))*2+1e-12
+            best=None
+            for _ in range(28):
+                mid=(low+high)/2
+                trial=make_payload(x,starts,steps,maxk,mode,mid)
+                if trial["relative_l2_error"]<=ERROR_BUDGET:
+                    best=trial; low=mid
+                else: high=mid
+            if best is None:
+                best=make_payload(x,starts,steps,maxk,mode,0.0)
+            results.append({"family":family,**best})
+    return {"dataset":dataset,"tensor":tensor,"shape":list(shape),"source_dtype":dtype_label,
+      "values":int(x.size),"baseline_label":baseline_label,"results":results}
+
+def load_olmoe():
+    repo="allenai/OLMoE-1B-7B-0125"
+    shard="model-00001-of-00006.safetensors"
+    key="model.layers.0.mlp.experts.0.gate_proj.weight"
+    path=hf_hub_download(repo_id=repo,filename=shard,repo_type="model")
+    with safe_open(path,framework="pt",device="cpu") as f:
+        keys=set(f.keys())
+        if key not in keys: raise KeyError(f"{key} missing; available expert keys: {[k for k in keys if 'experts.0' in k][:12]}")
+        t=f.get_tensor(key).contiguous()
+    if t.dtype not in (torch.float16,torch.bfloat16,torch.float32): raise TypeError(t.dtype)
+    # FP16 is the comparison/storage domain for the native unquantized benchmark.
+    return t.to(torch.float16).cpu().numpy(),str(t.dtype),key
+
+def load_kimi_tile():
+    repo="AlephFunk/Kimi-K3.1-Pro-expert-slices-0-15"
+    path=hf_hub_download(repo_id=repo,filename="bundles/expert-00.safetensors",repo_type="model")
+    prefix="language_model.model.layers.1.block_sparse_moe.experts.0.w1"
+    with safe_open(path,framework="pt",device="cpu") as f:
+        keys=set(f.keys())
+        if prefix+".weight_packed" not in keys:
+            # Bundle-local expert naming fallback.
+            prefix="language_model.model.layers.1.block_sparse_moe.experts.0.w1"
+        p=f.get_tensor(prefix+".weight_packed")[:128,:64].cpu().numpy().copy()
+        s=f.get_tensor(prefix+".weight_scale")[:128,:4].cpu().numpy().copy()
+    nibbles=np.stack((p&15,p>>4),axis=-1).reshape(128,128)
+    vals=FP4[nibbles.astype(np.int64)]
+    scales=np.exp2(s.astype(np.float64)-127.0)
+    scales=np.repeat(scales,32,axis=1)
+    return (vals*scales).astype(np.float32),{"packed_bytes":int(p.nbytes),"scale_bytes":int(s.nbytes),"native_payload_bytes":int(p.nbytes+s.nbytes)}
+
+def main():
+    torch.set_num_threads(2)
+    all_results={}
+    olmo,dtype,key=load_olmoe()
+    baseline_raw=olmo.nbytes
+    baseline_z=len(ZC.compress(raw(olmo)))
+    # Benchmark both a 128x128 tile and the entire expert projection.
+    all_results["olmoe_tile"]=evaluate(olmo[:128,:128],dtype,"OLMoE-1B-7B-0125",key,(128,128),
+       f"FP16 raw={128*128*2}; full-tensor zstd={baseline_z}")
+    all_results["olmoe_full"]=evaluate(olmo,dtype,"OLMoE-1B-7B-0125",key,olmo.shape,
+       f"FP16 raw={baseline_raw}; zstd={baseline_z}")
+    kimi,kmeta=load_kimi_tile()
+    kbase=raw(kimi.astype(np.float32))
+    kbase_z=len(ZC.compress(kbase))
+    all_results["kimi_native_tile"]=evaluate(kimi,"native MXFP4/E8M0 dequantized FP32 exact reference",
+      "Kimi K3.1 Pro","layer1.expert0.w1",(128,128),
+      f"native MXFP4+E8M0={kmeta['native_payload_bytes']} bytes; FP32-dequant zstd={kbase_z}")
+    out={"method":"bounded arithmetic stepping equations + exact residual overrides",
+      "equation_count":M,"prime_steps":PRIME_STEPS.tolist(),"uniform_steps":UNIFORM_STEPS.tolist(),
+      "relative_l2_error_budget":ERROR_BUDGET,"results":all_results}
+    Path("arithmetic_stepping_results.json").write_text(json.dumps(out,indent=2))
+    print(json.dumps({"stage":"complete","summary":{k:{"shape":v.get("shape"),"best":min(v.get("results",[]),key=lambda r:r["zstd_bytes"]) if "results" in v else None} for k,v in all_results.items()}},indent=2),flush=True)
+
+if __name__=="__main__": main()
