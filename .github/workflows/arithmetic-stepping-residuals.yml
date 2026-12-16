@@ -1,0 +1,41 @@
+name: Arithmetic stepping + exact residual benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [morph/equation-vector-validation]
+    paths:
+      - "benchmarks/arithmetic_stepping_residuals.py"
+      - ".github/workflows/arithmetic-stepping-residuals.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arithmetic-stepping-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arithmetic-stepping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install benchmark dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install numpy safetensors huggingface_hub hf_xet zstandard
+      - name: Run real MoE and Kimi arithmetic benchmark
+        env:
+          HF_HUB_ENABLE_HF_TRANSFER: "0"
+        run: python benchmarks/arithmetic_stepping_residuals.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arithmetic-stepping-results
+          path: arithmetic_stepping_results.json
+          if-no-files-found: warn
