@@ -140,10 +140,11 @@ def quantize_residual(
 def quantize_e2m1_residual(residual: torch.Tensor) -> tuple[torch.Tensor, int, dict]:
     # MXFP4 E2M1 codebook with one E8M0 power-of-two scale per 32 values.
     codebook = torch.tensor(
-        [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
-         -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
+        [-6.0, -4.0, -3.0, -2.0, -1.5, -1.0, -0.5, 0.0,
+          0.5,  1.0,  1.5,  2.0,  3.0,  4.0,  6.0],
         dtype=torch.float32,
     )
+    boundaries = (codebook[:-1] + codebook[1:]) * 0.5
     flat = residual.float().reshape(-1)
     groups = flat.reshape(-1, 32)
     required_scales = groups.abs().amax(dim=1) / 6.0
@@ -154,7 +155,7 @@ def quantize_e2m1_residual(residual: torch.Tensor) -> tuple[torch.Tensor, int, d
     ).clamp(-126, 127)
     scales = torch.pow(2.0, exponent)
     normalized = groups / scales[:, None]
-    codes = (normalized[:, :, None] - codebook[None, None, :]).abs().argmin(dim=-1)
+    codes = torch.bucketize(normalized.contiguous(), boundaries)
     reconstructed = (codebook[codes] * scales[:, None]).reshape_as(residual)
     raw_codes = pack_signed_codes(codes, 4, 0)
     compressed_codes = zlib.compress(raw_codes, level=9)
