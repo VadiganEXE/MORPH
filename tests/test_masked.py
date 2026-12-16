@@ -66,3 +66,15 @@ def test_masked_decoder_rejects_truncated_payload():
         assert "truncated" in str(exc)
     else:
         raise AssertionError("truncated payload accepted")
+
+
+def test_zero_equation_mode_is_valid_svd_only_control():
+    weight = torch.randn(16, 20, dtype=torch.float32)
+    report = fit_masked_svd_equation(
+        weight, rank=2, max_relative_error=0.1, max_equations=0,
+        seed=11,
+    )
+    assert report.equations == ()
+    assert report.candidate_count == 0
+    assert torch.equal(report.decode(), report.reconstruction)
+    assert report.relative_error <= 0.100001
