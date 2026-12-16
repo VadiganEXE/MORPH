@@ -23,12 +23,6 @@ RESIDUAL_BUDGET = 0.05
 ERROR_LIMIT = 0.05
 TILE = 256
 GROUP_SIZE = 32
-CODEBOOK = torch.tensor(
-    [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
-     -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
-    dtype=torch.float32,
-)
-
 
 def dct_matrix(n: int) -> torch.Tensor:
     frequency = torch.arange(n, dtype=torch.float32).unsqueeze(1)
