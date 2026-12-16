@@ -131,17 +131,16 @@ def synthetic_validation():
         model = models[16]
         equation = equation_from_model(sample.shape, model)
         diff = np.abs(sample.astype(np.float32)-equation)
-        delta = (sample.astype(np.float32)-equation).astype(np.float16)
-        qerr = equation + delta.astype(np.float32)-sample.astype(np.float32)
-        tol = tolerance_for(diff, qerr, float(np.linalg.norm(sample.astype(np.float64))))
+        # Preserve source FP16 bytes at misses; equation hits become +0.
+        tol = tolerance_for(diff, np.zeros_like(diff), float(np.linalg.norm(sample.astype(np.float64))))
         hit = diff <= tol
-        residual = delta.copy()
+        residual = sample.copy()
         residual[hit] = np.float16(0)
         residual[(~hit) & (residual == 0)] = np.float16(-0.0)
         metadata = {"version":2,"shape":[h,w],"equation_basis":"fft2d","terms":model,
-                    "tolerance":tol,"residual_mode":"fp16_delta"}
+                    "tolerance":tol,"residual_mode":"original"}
         packed = zstd_bytes(safetensors_blob("W",sample.shape,metadata,shuffle_fp16(residual)))
-        reconstructed = equation + residual.astype(np.float32)
+        reconstructed = np.where(hit, equation, sample.astype(np.float32))
         error = rel_l2(reconstructed,sample.astype(np.float32))
         reports.append({"noise_rms_fraction":noise_ratio,"terms":len(model),
                         "hit_rate":float(hit.mean()),"relative_l2":error,
@@ -198,22 +197,21 @@ def main():
                 tile_specs.append({"tile":[tr,tc],"rows":[r0,r1],"cols":[c0,c1],
                                    "terms":model})
             diff = np.abs(wf - equation)
-            delta = (wf - equation).astype(np.float16)
-            quant_error = equation + delta.astype(np.float32) - wf
-            tol = tolerance_for(diff, quant_error, norm_w)
+            # Original-value miss storage retains the source FP16 byte distribution.
+            tol = tolerance_for(diff, np.zeros_like(diff), norm_w)
             hit = diff <= tol
-            residual = delta.copy()
+            residual = w.copy()
             residual[hit] = np.float16(0.0)
-            zero_miss = (~hit) & (delta == 0)
+            zero_miss = (~hit) & (w == 0)
             residual[zero_miss] = np.float16(-0.0)
-            reconstructed = equation + residual.astype(np.float32)
+            reconstructed = np.where(hit, equation, wf)
             weight_error = rel_l2(reconstructed, wf)
 
             metadata = {
                 "version":2,"shape":[rows,cols],"dtype":"F16","tile_size":tile_size,
                 "tile_grid":[tile_rows,tile_cols],"equation_basis":"data_driven_fft2d_v1",
                 "basis_terms":"all_unique_2d_fourier_bins","model_terms_per_tile":k,"equation_family":"fft2d","tolerance":tol,
-                "mode":"fp16_delta_misses","tile_equations":tile_specs,
+                "mode":"original_fp16_misses","tile_equations":tile_specs,
                 "error_limit_relative_l2":ERROR_LIMIT
             }
             blob = safetensors_blob(KEY,w.shape,metadata,shuffle_fp16(residual))
@@ -246,9 +244,11 @@ def main():
                 rest=decoded_residual[r0:r1,c0:c1]
                 m=rest.view(np.uint16)!=0
                 output[:,r0:r1] += x[:,c0:c1] @ eq.T
-                # The residual is already a zero-grid tile: +0 at equation hits,
-                # FP16 delta at misses. GEMM consumes it directly without building W.
-                output[:,r0:r1] += x[:,c0:c1] @ rest.astype(np.float32).T
+                # Residual stores original W at misses. Add (W_res - W_eq)
+                # only at misses, preserving equation-first execution.
+                correction = rest.astype(np.float32) - eq
+                correction[~m] = 0.0
+                output[:,r0:r1] += x[:,c0:c1] @ correction.T
             activation_error=rel_l2(output,reference_output)
             item={
                 "tile_size":tile_size,"tile_count":len(tile_models),"model_terms_per_tile":k,
@@ -279,7 +279,7 @@ def main():
         "storage_reduction_vs_shuffled_native_zstd":best["storage_reduction_vs_shuffled_native_zstd"],
         "runtime_seconds":time.time()-started,
         "pass":bool(valid),
-        "notes":"Data-driven per-tile 2-D FFT spectral search over every unique conjugate frequency pair. Each tile stores only selected frequency components and their fitted complex coefficients. Residual grid stores FP16 W-W_eq deltas at misses; +0 denotes hits and -0 escapes a zero-valued delta miss. Acceptance requires full compressed artifact smaller than byte-shuffled FP16+Zstd and weight/decode/activation relative L2 within 1.0%."
+        "notes":"Data-driven per-tile 2-D FFT spectral search over every unique conjugate frequency pair. Residual grid stores original FP16 weights at misses and +0 at equation hits; -0 escapes genuine zero-valued misses. Runtime computes W_eq*x plus (W_res-W_eq)*x at misses. Acceptance requires the full compressed artifact to beat byte-shuffled FP16+Zstd and meet the configured weight/decode/activation error limit."
     }
     Path("morph_olmoe_exact_pipeline_results.json").write_text(json.dumps(summary,indent=2))
     print(json.dumps({"stage":"complete","summary":summary},indent=2),flush=True)
