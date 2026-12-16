@@ -14,7 +14,6 @@ Requires PyTorch; no optional compression package is needed.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
 
 import torch
 from torch import Tensor
@@ -190,7 +189,7 @@ class EquationResidualLinear:
             coords[:, 1].to(torch.int32), values,
         )
 
-    def __call__(self, x: Tensor, *, row_block: int = 32) -> Tensor:
+    def __call__(self, x: Tensor, *, row_block: int = 1) -> Tensor:
         """Compute x @ W.T without expanding the complete W.
 
         Equation-generated weights exist only for the current row block.
