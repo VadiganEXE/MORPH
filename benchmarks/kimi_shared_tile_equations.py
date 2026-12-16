@@ -888,33 +888,92 @@ def global_equation_tiles(
     return tiled - tiled.mean(dim=1, keepdim=True)
 
 
+
+def global_equation_tiles_subset(
+    spec: dict, positions: torch.Tensor, rows: int, cols: int
+) -> torch.Tensor:
+    local = torch.arange(TILE)
+    row_indices = positions[:, 0, None] * TILE + local[None, :]
+    col_indices = positions[:, 1, None] * TILE + local[None, :]
+    xx = (2.0 * row_indices.float() / (rows - 1) - 1.0)[:, :, None]
+    yy = (2.0 * col_indices.float() / (cols - 1) - 1.0)[:, None, :]
+    family = spec["family"]
+    if family == "global_mod_row":
+        values = (
+            row_indices.remainder(spec["period"]) == spec["phase"]
+        ).float()[:, :, None].expand(-1, -1, TILE)
+    elif family == "global_mod_col":
+        values = (
+            col_indices.remainder(spec["period"]) == spec["phase"]
+        ).float()[:, None, :].expand(-1, TILE, -1)
+    elif family == "global_polynomial":
+        values = xx.pow(spec["px"]) * yy.pow(spec["py"])
+    elif family == "global_chebyshev":
+        def cheb(n: int, z: torch.Tensor) -> torch.Tensor:
+            if n == 0:
+                return torch.ones_like(z)
+            if n == 1:
+                return z
+            t0 = torch.ones_like(z)
+            t1 = z
+            for _ in range(2, n + 1):
+                t0, t1 = t1, 2 * z * t1 - t0
+            return t1
+        values = cheb(spec["px"], xx) * cheb(spec["py"], yy)
+    elif family == "global_fourier":
+        sx = torch.sin if spec["sx"] == "sin" else torch.cos
+        sy = torch.sin if spec["sy"] == "sin" else torch.cos
+        values = sx(math.pi * spec["fx"] * (xx + 1.0)) * sy(
+            math.pi * spec["fy"] * (yy + 1.0)
+        )
+    elif family == "global_rbf":
+        radial = (
+            (xx - spec["cx"]).square() + (yy - spec["cy"]).square()
+        ) / (2 * spec["sigma"] * spec["sigma"])
+        values = torch.exp(-radial)
+    else:
+        raise ValueError(f"unknown global equation family {family}")
+    tiled = values.reshape(positions.shape[0], TILE * TILE).float()
+    return tiled - tiled.mean(dim=1, keepdim=True)
+
+
 def discover_global_coordinate_equations(
     residual_matrix: torch.Tensor,
     rows: int,
     cols: int,
     tile_rows: int,
     tile_cols: int,
+    positions: torch.Tensor,
     max_equations: int = 32,
     top_candidates: int = 128,
+    sample_tiles: int = 256,
 ) -> tuple[list[dict], torch.Tensor, list[float], int]:
     specs = build_global_equation_specs()
     count = residual_matrix.shape[0]
-    global_indices = torch.arange(rows * cols).reshape(rows, cols)
-    validation_full = global_indices.remainder(5) == 0
-    validation_mask = (
-        validation_full.reshape(tile_rows, TILE, tile_cols, TILE)
-        .permute(0, 2, 1, 3)
-        .reshape(count, TILE * TILE)
-    )
-    train_mask = ~validation_mask
+    sample_count = min(sample_tiles, count)
+    sample_indices = torch.linspace(0, count - 1, sample_count).round().long().unique()
+    sample_positions = positions[sample_indices]
+    sample_residual = residual_matrix[sample_indices]
+
+    local = torch.arange(TILE)
+    sample_rows = sample_positions[:, 0, None] * TILE + local[None, :]
+    sample_cols = sample_positions[:, 1, None] * TILE + local[None, :]
+    sample_global_indices = (
+        sample_rows[:, :, None] * cols + sample_cols[:, None, :]
+    ).reshape(sample_count, TILE*TILE)
+    sample_validation = sample_global_indices.remainder(5) == 0
+    sample_train = ~sample_validation
+
     initial_scores = []
     for spec in specs:
-        equation = global_equation_tiles(spec, rows, cols, tile_rows, tile_cols)
-        train_norm = (equation.square() * train_mask).sum(dim=1).clamp_min(1e-12)
-        train_dot = (residual_matrix * equation * train_mask).sum(dim=1)
+        equation = global_equation_tiles_subset(
+            spec, sample_positions, rows, cols
+        )
+        train_norm = (equation.square() * sample_train).sum(dim=1).clamp_min(1e-12)
+        train_dot = (sample_residual * equation * sample_train).sum(dim=1)
         coefficient = (train_dot / train_norm).to(torch.float16).float()
-        validation_dot = (residual_matrix * equation * validation_mask).sum(dim=1)
-        validation_norm = (equation.square() * validation_mask).sum(dim=1)
+        validation_dot = (sample_residual * equation * sample_validation).sum(dim=1)
+        validation_norm = (equation.square() * sample_validation).sum(dim=1)
         gain = (
             2 * coefficient * validation_dot
             - coefficient.square() * validation_norm
@@ -924,40 +983,57 @@ def discover_global_coordinate_equations(
     top_indices = sorted(
         range(len(specs)), key=lambda i: initial_scores[i], reverse=True
     )[:top_candidates]
-    current = residual_matrix.clone()
+    current_sample = sample_residual.clone()
     selected_specs: list[dict] = []
-    selected_coefficients: list[torch.Tensor] = []
     selected_gains: list[float] = []
     for candidate_index in top_indices:
         spec = specs[candidate_index]
-        equation = global_equation_tiles(spec, rows, cols, tile_rows, tile_cols)
-        train_norm = (equation.square() * train_mask).sum(dim=1).clamp_min(1e-12)
-        train_dot = (current * equation * train_mask).sum(dim=1)
+        equation = global_equation_tiles_subset(
+            spec, sample_positions, rows, cols
+        )
+        train_norm = (equation.square() * sample_train).sum(dim=1).clamp_min(1e-12)
+        train_dot = (current_sample * equation * sample_train).sum(dim=1)
         coefficient = (train_dot / train_norm).to(torch.float16).float()
-        validation_dot = (current * equation * validation_mask).sum(dim=1)
-        validation_norm = (equation.square() * validation_mask).sum(dim=1)
+        validation_dot = (current_sample * equation * sample_validation).sum(dim=1)
+        validation_norm = (equation.square() * sample_validation).sum(dim=1)
         gain = (
             2 * coefficient * validation_dot
             - coefficient.square() * validation_norm
         ).sum()
         if not torch.isfinite(gain) or float(gain) <= 0:
             continue
-        current -= coefficient[:, None] * equation
+        current_sample -= coefficient[:, None] * equation
         selected_specs.append(spec)
-        selected_coefficients.append(coefficient)
         selected_gains.append(float(gain))
         if len(selected_specs) >= max_equations:
             break
 
     if not selected_specs:
         return [], torch.empty((count, 0), dtype=torch.float16), [], len(specs)
+
+    global_indices = torch.arange(rows * cols).reshape(rows, cols)
+    validation_full = global_indices.remainder(5) == 0
+    validation_tiles = (
+        validation_full.reshape(tile_rows, TILE, tile_cols, TILE)
+        .permute(0, 2, 1, 3)
+        .reshape(count, TILE*TILE)
+    )
+    train_full = ~validation_tiles
+    current_full = residual_matrix.clone()
+    selected_coefficients = []
+    for spec in selected_specs:
+        equation = global_equation_tiles(spec, rows, cols, tile_rows, tile_cols)
+        train_norm = (equation.square() * train_full).sum(dim=1).clamp_min(1e-12)
+        train_dot = (current_full * equation * train_full).sum(dim=1)
+        coefficient = (train_dot / train_norm).to(torch.float16)
+        current_full -= coefficient.float()[:, None] * equation
+        selected_coefficients.append(coefficient)
     return (
         selected_specs,
-        torch.stack(selected_coefficients, dim=1).to(torch.float16),
+        torch.stack(selected_coefficients, dim=1),
         selected_gains,
         len(specs),
     )
-
 
 def evaluate_global_equation_checkpoint(
     equation_specs: list[dict],
@@ -1391,6 +1467,7 @@ def main() -> None:
             cols,
             rows // TILE,
             cols // TILE,
+            positions,
             max_equations=32,
             top_candidates=128,
         )
