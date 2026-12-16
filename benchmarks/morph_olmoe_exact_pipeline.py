@@ -3,10 +3,9 @@ import json, math, os, struct, time, zlib
 from pathlib import Path
 
 import numpy as np
-import torch
 import zstandard as zstd
 from huggingface_hub import hf_hub_download
-from safetensors import safe_open
+from safetensors.numpy import safe_open
 
 REPO = "allenai/OLMoE-1B-7B-0125"
 SHARD = "model-00001-of-00006.safetensors"
@@ -80,13 +79,12 @@ def zstd_bytes(data):
 
 def main():
     t0=time.time()
-    torch.set_num_threads(2)
     path=hf_hub_download(repo_id=REPO, filename=SHARD, repo_type="model")
-    with safe_open(path, framework="pt", device="cpu") as f:
-        w0=f.get_tensor(KEY).contiguous()
+    with safe_open(path, framework="np") as f:
+        w0=f.get_tensor(KEY)
     source_dtype=str(w0.dtype)
     # Deployment reference: exact FP16 cast of the checkpoint tensor.
-    w=w0.to(torch.float16).cpu().numpy().astype(np.float16, copy=False)
+    w=np.ascontiguousarray(w0.astype(np.float16, copy=False))
     rows, cols=w.shape
     wf=w.astype(np.float32)
     idx=np.arange(w.size, dtype=np.float32).reshape(w.shape)
