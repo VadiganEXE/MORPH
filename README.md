@@ -170,6 +170,30 @@ the error budget and sparse correction count dominate the storage tradeoff. The
 next optimization must jointly choose SVD rank, equation coverage, and
 correction count by final serialized bytes—not optimize equation fit in isolation.
 
+### First real Kimi tile result
+
+The hybrid benchmark ran on rows 0:128 and columns 0:128 of expert 0,
+layer 1, projection `w1` from the Kimi K3.1 expert bundle. Source weights
+were MXFP4 E2M1 with E8M0 group-32 scales, decoded to FP16 for fitting.
+The run used SVD rank 8 and a 5% relative Frobenius error budget.
+
+- Equations discovered: **0** from 96 candidate evaluations.
+- Sparse corrections: 13,360 of 16,384 positions.
+- SVD factors: 8,224 bytes.
+- Sparse indices + values: 53,440 bytes.
+- Complete compressed hybrid payload: 47,524 bytes.
+- Decoded FP16 zlib baseline: 10,892 bytes.
+- Native MXFP4 + scales zlib baseline: 7,993 bytes.
+- Relative reconstruction error: 4.998%.
+- Hybrid/native-MXFP4 storage ratio: **0.168×** (about 5.95× larger).
+
+The binary decoder matched the encoder-side reconstruction. However, the real
+tile is a clear compression failure: the equation grammar found no useful
+pattern and the sparse correction mask became almost dense. This is why the
+synthetic 4.09× result must not be generalized to trained weights. The next
+work needs better candidate features or a different representation of the
+post-SVD residual, while retaining exact byte-cost accounting.
+
 ## Core API
 
 ```python
