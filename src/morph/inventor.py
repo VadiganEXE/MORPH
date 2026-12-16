@@ -154,41 +154,70 @@ def _random_expr(rng: random.Random, constants: list[float], depth: int) -> Expr
 
 
 def _seed_population(rng: random.Random) -> list[tuple[Expr, list[float]]]:
+    """Build a deliberately diverse seed bank before evolutionary search.
+
+    The previous implementation returned periodic seeds first and callers
+    truncated that list. With population_size=64 this silently excluded every
+    cosine, separable, polynomial, and random candidate. That was a search
+    coverage bug, not merely a weak hyperparameter choice.
+    """
     population: list[tuple[Expr, list[float]]] = []
-    # Deterministic frequency/phase multistarts make low-depth periodic
-    # structures discoverable despite the non-convex constant-fit landscape.
-    # These are starting points only; evolution can mutate every operator and
-    # compose arbitrary nested expressions afterward.
-    slopes = [(-3.0, -1.0), (-2.0, -1.0), (-1.0, 1.0),
-              (1.0, 1.0), (1.0, 2.0), (2.0, 1.0),
-              (2.0, 2.0), (3.0, 1.0), (1.0, 3.0),
-              (4.0, 1.0), (8.0, 1.0), (16.0, 1.0), (32.0, 1.0),
-              (1.0, 4.0), (1.0, 8.0), (1.0, 16.0), (1.0, 32.0)]
-    for op in ("sin", "cos"):
-        for a, b in slopes:
-            for phase in (-1.0, 0.0, 1.0):
-                constants = [a, b, phase]
-                inner = (
-                    "add",
-                    ("add", ("mul", ("c", 0), ("x",)),
-                     ("mul", ("c", 1), ("y",))),
-                    ("c", 2),
-                )
-                population.append(((op, inner), constants))
+
+    def add(structure: Expr, constants: list[float]) -> None:
+        population.append((structure, constants))
+
+    frequencies = (0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0)
+    phases = (-math.pi, -math.pi / 2, 0.0, math.pi / 2)
     for op in ("sin", "cos", "tanh"):
-        for axes in (("x",), ("y",), ("add", ("x",), ("y",))):
-            constants = []
-            if axes[0] == "add":
-                left = ("mul", _new_constant(constants, rng), ("x",))
-                right = ("mul", _new_constant(constants, rng), ("y",))
-                inner = ("add", left, right)
-            else:
-                inner = ("mul", _new_constant(constants, rng), axes)
-            inner = ("add", inner, _new_constant(constants, rng))
-            population.append(((op, inner), constants))
-    for _ in range(128):
+        for axis in ("x", "y"):
+            for freq in frequencies:
+                for phase in phases[:2]:
+                    constants = [freq, phase]
+                    inner = ("add", ("mul", ("c", 0), (axis,)), ("c", 1))
+                    add((op, inner), constants)
+        for a, b in ((1., 1.), (1., 2.), (2., 1.), (2., 2.),
+                     (3., 1.), (1., 3.), (4., 2.), (2., 4.),
+                     (8., 1.), (1., 8.), (16., 1.), (1., 16.),
+                     (32., 1.), (1., 32.), (8., 8.), (16., 16.)):
+            for phase in phases:
+                constants = [a, b, phase]
+                inner = ("add",
+                         ("add", ("mul", ("c", 0), ("x",)),
+                          ("mul", ("c", 1), ("y",))),
+                         ("c", 2))
+                add((op, inner), constants)
+
+    # Separable periodic surfaces: these often express 2-D structure much
+    # more compactly than a single oblique sinusoid.
+    for opx in ("sin", "cos"):
+        for opy in ("sin", "cos"):
+            for a, b in ((1., 1.), (2., 1.), (1., 2.), (4., 4.),
+                         (8., 1.), (1., 8.), (16., 2.), (2., 16.)):
+                constants = [a, b, 0.0, 0.0]
+                left = (opx, ("add", ("mul", ("c", 0), ("x",)), ("c", 2)))
+                right = (opy, ("add", ("mul", ("c", 1), ("y",)), ("c", 3)))
+                add(("mul", left, right), constants)
+
+    # Low-complexity polynomial and mixed interactions.
+    polynomial_terms = [
+        ("x",), ("y",), ("mul", ("x",), ("y",)),
+        ("square", ("x",)), ("square", ("y",)),
+        ("mul", ("square", ("x",)), ("y",)),
+        ("mul", ("x",), ("square", ("y",))),
+        ("add", ("square", ("x",)), ("square", ("y",))),
+        ("sub", ("square", ("x",)), ("square", ("y",))),
+    ]
+    for term in polynomial_terms:
         constants = []
-        population.append((_random_expr(rng, constants, 3), constants))
+        add(term, constants)
+
+    for _ in range(256):
+        constants = []
+        add(_random_expr(rng, constants, 4), constants)
+
+    # Shuffle here so small populations sample every family instead of taking
+    # a biased prefix of one family.
+    rng.shuffle(population)
     return population
 
 
@@ -379,7 +408,7 @@ def invent_equations(
     original_energy = float(target0.square().sum().clamp_min(1e-30))
 
     for _round in range(max_equations):
-        population = _seed_population(rng)
+        population = _seed_population(rng)[:population_size]
         scored: list[tuple[float, InventedEquation, Tensor, int, Expr, list[float]]] = []
         for generation in range(generations):
             generation_scored = []
