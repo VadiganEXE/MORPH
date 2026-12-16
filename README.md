@@ -145,18 +145,18 @@ At a 1% relative Frobenius error budget:
 - 453 sparse coordinate corrections.
 - Equation encoding: 144 bytes.
 - SVD factors: 228 bytes.
-- Sparse indices + values: 3,624 bytes.
-- Complete payload after zlib: 3,061 bytes.
+- Sparse indices + values: 2,718 bytes (uint16 indices + FP32 deltas).
+- Complete payload after zlib: 2,852 bytes.
 - Original FP32 matrix after zlib: 2,890 bytes.
 - Relative reconstruction error: 0.996%.
-- Storage ratio against zlib baseline: **0.944×** (5.6% larger).
+- Storage ratio against zlib baseline: **1.013×** (1.3% smaller).
 
 At a 5% relative Frobenius error budget on the same synthetic matrix:
 - Two equations and 52 sparse corrections.
-- Complete payload after zlib: 732 bytes.
+- Complete payload after zlib: 707 bytes.
 - Original FP32 matrix after zlib: 2,890 bytes.
 - Relative reconstruction error: 4.984%.
-- Storage ratio against zlib baseline: **3.95× smaller**.
+- Storage ratio against zlib baseline: **4.09× smaller**.
 
 This demonstrates the intended tradeoff: a looser error budget allows the
 equation to cover more positions and the mask to correct only the largest
@@ -164,11 +164,11 @@ mistakes. At 1%, corrections dominate; at 5%, the same representation wins
 substantially. This remains a planted synthetic pattern, not a pretrained
 weight result.
 
-The test passes reconstruction and decoder checks, but this is not a compression
-win. It shows the correction-mask mechanism works while also exposing the
-critical bottleneck: sparse corrections can dominate the payload. The next
-optimization must jointly choose SVD rank, equation coverage, and correction
-count by final serialized bytes—not optimize equation fit in isolation.
+Both settings pass reconstruction and decoder checks. At 1% error the win is
+only 1.3%; at 5% error the representation is 4.09× smaller. This confirms that
+the error budget and sparse correction count dominate the storage tradeoff. The
+next optimization must jointly choose SVD rank, equation coverage, and
+correction count by final serialized bytes—not optimize equation fit in isolation.
 
 ## Core API
 
