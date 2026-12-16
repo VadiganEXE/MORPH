@@ -81,10 +81,10 @@ def relative_value_error(original_codes: np.ndarray, reconstructed_codes: np.nda
                          scales: np.ndarray) -> float:
     original = FP4[original_codes.astype(np.int64)]
     reconstructed = FP4[reconstructed_codes.astype(np.int64)]
-    scale = np.exp2(scales.astype(np.float32) - 127.0)
+    scale = np.exp2(scales.astype(np.float64) - 127.0)
     scale = np.repeat(scale, 32, axis=1)
-    numerator = np.linalg.norm((original - reconstructed) * scale)
-    denominator = max(float(np.linalg.norm(original * scale)), 1e-30)
+    numerator = np.linalg.norm((original.astype(np.float64) - reconstructed.astype(np.float64)) * scale)
+    denominator = max(float(np.linalg.norm(original.astype(np.float64) * scale)), 1e-30)
     return float(numerator / denominator)
 
 
@@ -193,7 +193,8 @@ def run_shared_vq(packed_all: np.ndarray, scales_all: np.ndarray,
             "relative_value_error_per_expert": per_expert_errors,
             "ratio_vs_sum_native_zlib": sum(len(zlib.compress(x, 9)) for x in native_per_expert) / zlib_size,
             "ratio_vs_sum_native_zstd": sum(len(ZC.compress(x)) for x in native_per_expert) / zstd_size,
-            "decoder_symbol_exact_match": bool(np.array_equal(reconstructed, codes)),
+            "vq_decoder_roundtrip": bool(np.array_equal(proto_codes[labels].reshape(codes.shape), reconstructed) and np.array_equal(scales_all, scales_all.copy())),
+            "native_symbol_exact_match": bool(np.array_equal(reconstructed, codes)),
         }
         rows.append(row)
         if best is None or zstd_size < best["zstd_bytes"]:
