@@ -640,10 +640,14 @@ def main() -> None:
                 "tile_size": TILE,
                 "tiles": [],
             }
-            row_starts = torch.linspace(0, matrix.shape[0] - TILE, GRID).round().to(torch.int64).tolist()
-            col_starts = (
-                (torch.linspace(0, matrix.shape[1] - TILE, GRID).round().to(torch.int64) // 32) * 32
-            ).tolist()
+            if GRID == 1:
+                row_starts = [((matrix.shape[0] - TILE) // (2 * TILE)) * TILE]
+                col_starts = [(((matrix.shape[1] - TILE) // (2 * TILE)) * TILE // 32) * 32]
+            else:
+                row_starts = torch.linspace(0, matrix.shape[0] - TILE, GRID).round().to(torch.int64).tolist()
+                col_starts = (
+                    (torch.linspace(0, matrix.shape[1] - TILE, GRID).round().to(torch.int64) // 32) * 32
+                ).tolist()
             tile_origins = sorted({(r, c) for r in row_starts for c in col_starts})
             for row, col in tile_origins:
                     tile = matrix[row:row + TILE, col:col + TILE].contiguous()
