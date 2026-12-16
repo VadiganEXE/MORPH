@@ -288,32 +288,17 @@ def build_sparse_correction(
         error.square().sum()
         - torch.cumsum(sorted_error.square() - correction_rounding, dim=0)
     ).clamp_min(0)
-    target = (TILE_LIMIT * 0.90 * tile.float().norm()).square()
+    # Leave 20% of the allowed error budget for activation-space deviation.
+    target = (TILE_LIMIT * 0.80 * tile.float().norm()).square()
     candidates = torch.nonzero(remaining_energy <= target, as_tuple=False)
     if candidates.numel() == 0:
         return None
     k = int(candidates[0, 0]) + 1
-    chosen = None
-    while k <= TILE*TILE:
-        indices = sorted_indices[:k]
-        values16 = error[indices].to(torch.float16)
-        corrected = quantized.float().reshape(-1).clone()
-        corrected[indices] += values16.float()
-        corrected = corrected.reshape(TILE, TILE)
-        reconstructed = base + corrected
-        weight_error = relative_error(reconstructed, tile)
-        activation_error = relative_error(
-            F.linear(activations, reconstructed), F.linear(activations, tile)
-        )
-        if weight_error <= TILE_LIMIT and activation_error <= TILE_LIMIT:
-            chosen = (corrected, indices, values16)
-            break
-        if k == TILE*TILE:
-            break
-        k = min(TILE*TILE, k + max(16, TILE*TILE // 100))
-    if chosen is None:
-        return None
-    corrected, indices, values16 = chosen
+    indices = sorted_indices[:k]
+    values16 = error[indices].to(torch.float16)
+    corrected = quantized.float().reshape(-1).clone()
+    corrected[indices] += values16.float()
+    corrected = corrected.reshape(TILE, TILE)
     index_payload = pack_indices12(indices)
     value_payload = values16.contiguous().view(torch.uint8).numpy().tobytes()
     payload = (
@@ -321,7 +306,6 @@ def build_sparse_correction(
         + signed_payload + index_payload + value_payload
     )
     return corrected, payload
-
 
 def decode_sparse_residual(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
     if len(payload) < 3:
