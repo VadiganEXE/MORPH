@@ -41,8 +41,8 @@ def main() -> None:
     report = invent_equations(
         tile,
         max_equations=4,
-        population_size=28,
-        generations=2,
+        population_size=128,
+        generations=4,
         optimization_steps=50,
         min_validation_r2=0.02,
         max_relative_error=0.05,
