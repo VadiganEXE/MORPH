@@ -219,38 +219,79 @@ def fit_masked_svd_equation(
     else:
         eq = ()
         candidate_count = 0
-    base = low_rank + _equation_sum(eq, (rows, cols))
-    error = original - base
-    epsilon = _choose_epsilon(error, original, max_relative_error)
-    mask = error.abs() > epsilon
-    # Ensure the selected tolerance actually respects the global error budget.
-    remaining_error = error.masked_fill(mask, 0.0)
-    relative_error = float(torch.linalg.vector_norm(remaining_error) / torch.linalg.vector_norm(original).clamp_min(1e-30))
-    while relative_error > max_relative_error and epsilon > 0:
-        epsilon = math.nextafter(epsilon, 0.0)
-        mask = error.abs() > epsilon
-        remaining_error = error.masked_fill(mask, 0.0)
-        relative_error = float(torch.linalg.vector_norm(remaining_error) / torch.linalg.vector_norm(original).clamp_min(1e-30))
-    # Override stores absolute source weights. Masked predictions are discarded,
-    # not corrected by a delta that depends on the inaccurate prediction.
-    values = source.double().reshape(-1)[mask.reshape(-1)].to(source.dtype).contiguous()
-    reconstructed = base.clone()
-    reconstructed.masked_fill_(mask, 0.0)
-    reconstructed.reshape(-1)[mask.reshape(-1)] = values.double()
-    reconstructed = reconstructed.to(source.dtype)
-    final_error = float(torch.linalg.vector_norm(reconstructed.double() - original) / torch.linalg.vector_norm(original).clamp_min(1e-30))
-    if final_error > max_relative_error + 1e-7:
-        raise RuntimeError(f"serialized dtype rounding exceeded error budget: {final_error}")
-    mask_blob = _pack_mask(mask)
-    value_blob = _raw(values)
-    eq_blob = b"".join(struct.pack("<I", len(b)) + b for b in (encode_equation(e) for e in eq))
-    svd_blob = _raw(u) + _raw(s) + _raw(vh)
     dtype_code = _DTYPES.get(source.dtype)
     if dtype_code is None:
         raise ValueError(f"unsupported dtype: {source.dtype}")
-    sections = (eq_blob, svd_blob, mask_blob, value_blob)
-    payload = struct.pack("<4sIIIIII", _MAGIC, rows, cols, rank, len(eq), dtype_code, int(mask.sum()))
-    payload += b"".join(struct.pack("<I", len(part)) + part for part in sections)
+    svd_blob = _raw(u) + _raw(s) + _raw(vh)
+    original_blob = _raw(source)
+    original_compressed_bytes = len(zlib.compress(original_blob, 9))
+
+    # A fitted equation is not automatically a useful compression term.
+    # Evaluate every prefix (including zero equations) using the exact final
+    # wire format, then retain only the smallest valid serialized payload.
+    best = None
+    for count in range(len(eq) + 1):
+        selected = eq[:count]
+        base = low_rank + _equation_sum(selected, (rows, cols))
+        error = original - base
+        epsilon = _choose_epsilon(error, original, max_relative_error)
+        mask = error.abs() > epsilon
+        remaining_error = error.masked_fill(mask, 0.0)
+        relative_error = float(
+            torch.linalg.vector_norm(remaining_error)
+            / torch.linalg.vector_norm(original).clamp_min(1e-30)
+        )
+        while relative_error > max_relative_error and epsilon > 0:
+            epsilon = math.nextafter(epsilon, 0.0)
+            mask = error.abs() > epsilon
+            remaining_error = error.masked_fill(mask, 0.0)
+            relative_error = float(
+                torch.linalg.vector_norm(remaining_error)
+                / torch.linalg.vector_norm(original).clamp_min(1e-30)
+            )
+
+        # Overrides contain absolute source values. The decoder discards the
+        # equation prediction at those positions; no accumulated delta error.
+        values = source.double().reshape(-1)[mask.reshape(-1)].to(source.dtype).contiguous()
+        reconstructed = base.clone()
+        reconstructed.masked_fill_(mask, 0.0)
+        reconstructed.reshape(-1)[mask.reshape(-1)] = values.double()
+        reconstructed = reconstructed.to(source.dtype)
+        final_error = float(
+            torch.linalg.vector_norm(reconstructed.double() - original)
+            / torch.linalg.vector_norm(original).clamp_min(1e-30)
+        )
+        if final_error > max_relative_error + 1e-7:
+            continue
+
+        mask_blob = _pack_mask(mask)
+        value_blob = _raw(values)
+        eq_blob = b"".join(
+            struct.pack("<I", len(blob)) + blob
+            for blob in (encode_equation(equation) for equation in selected)
+        )
+        sections = (eq_blob, svd_blob, mask_blob, value_blob)
+        payload = struct.pack(
+            "<4sIIIIII", _MAGIC, rows, cols, rank, len(selected),
+            dtype_code, int(mask.sum())
+        )
+        payload += b"".join(struct.pack("<I", len(part)) + part for part in sections)
+        compressed_bytes = len(zlib.compress(payload, 9))
+        score = (compressed_bytes, len(payload))
+        if best is None or score < best[0]:
+            best = (
+                score, selected, epsilon, mask, values, reconstructed,
+                final_error, len(eq_blob) + 4, len(mask_blob),
+                len(value_blob), payload, compressed_bytes,
+            )
+
+    if best is None:
+        raise RuntimeError("no equation prefix satisfied the reconstruction error budget")
+    (
+        _, eq, epsilon, mask, values, reconstructed, final_error,
+        equation_bytes, mask_bytes, override_value_bytes, payload,
+        compressed_payload_bytes,
+    ) = best
     original_blob = _raw(source)
     return MaskedReport(
         shape=(rows, cols), rank=rank, equations=eq, epsilon=epsilon,
@@ -258,7 +299,7 @@ def fit_masked_svd_equation(
         override_mask=mask, override_values=values, reconstruction=reconstructed,
         relative_error=final_error, equation_bytes=len(eq_blob) + 4,
         svd_bytes=len(svd_blob), mask_bytes=len(mask_blob), override_value_bytes=len(value_blob),
-        payload_bytes=len(payload), compressed_payload_bytes=len(zlib.compress(payload, 9)),
-        original_bytes=len(original_blob), original_compressed_bytes=len(zlib.compress(original_blob, 9)),
+        payload_bytes=len(payload), compressed_payload_bytes=compressed_payload_bytes,
+        original_bytes=len(original_blob), original_compressed_bytes=original_compressed_bytes,
         candidate_count=candidate_count, search_seconds=time.perf_counter() - started, payload=payload,
     )
