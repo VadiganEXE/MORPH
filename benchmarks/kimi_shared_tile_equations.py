@@ -242,6 +242,8 @@ def main() -> None:
     tile_degrees: list[int] = []
     tile_residuals: list[bytes] = []
     tile_residual_tensors: list[torch.Tensor] = []
+    tile_raw_residuals: list[torch.Tensor] = []
+    tile_local_bases: list[torch.Tensor] = []
     tile_reconstructions: list[torch.Tensor] = []
     tile_errors: list[dict] = []
 
@@ -271,6 +273,8 @@ def main() -> None:
                 _, degree, coeff16, residual_payload, residual_hat, reconstructed, werr, oerr = chosen
                 tile_degrees.append(degree)
                 tile_coeffs[tile_index, :coeff16.numel()] = coeff16.float()
+                tile_raw_residuals.append(residual.clone())
+                tile_local_bases.append(base.clone())
                 tagged_payload = b"E" + residual_payload
             else:
                 # Exact source-format fallback prevents a difficult tile from
@@ -283,6 +287,8 @@ def main() -> None:
                     bytes(tile_packed.untyped_storage()) + bytes(tile_scales.untyped_storage())
                 )
                 tagged_payload = b"N" + native_payload
+                tile_raw_residuals.append(tile.clone())
+                tile_local_bases.append(torch.zeros_like(tile))
                 reconstructed = tile
                 werr = 0.0
                 oerr = 0.0
@@ -299,10 +305,9 @@ def main() -> None:
         if tr % 4 == 0:
             print(json.dumps({"stage": "tile_fit", "tile_row": tr, "tiles_done": tile_index}), flush=True)
 
-    # Residual payload is shared-compressed as one stream, rather than charging
-    # an independent zlib header for every tile.
-    residual_stream = b"".join(tile_residuals)
-    residual_z = zlib.compress(residual_stream, level=9)
+    # Shared residual equations: a low-rank dictionary across the tile axis.
+    # Each term is A[t,k] * B[k,i,j], so the same learned equation contributes
+    # to every tile while each tile stores only its small coefficient vector.
     local_coeff_chunks = [bytes(tile_degrees)]
     for index, degree in enumerate(tile_degrees):
         terms = (degree + 1) * (degree + 2) // 2
@@ -312,12 +317,13 @@ def main() -> None:
     local_coeff_payload = b"".join(local_coeff_chunks)
     local_coeff_z = zlib.compress(local_coeff_payload, level=9)
 
-    # Select the smallest shared-equation degree that still preserves the full
-    # matrix error budget. All shared equations act over the complete tile grid.
-    rebuilt_matrix = torch.empty_like(weight)
-    best = None
-    local_coeff_z = zlib.compress(local_coeff_payload, level=9)
-    local_total = b"MORPHLOC1" + struct.pack("<II", len(local_coeff_z), len(residual_z)) + local_coeff_z + residual_z
+    original_residual_matrix = torch.stack(tile_raw_residuals).reshape(count, -1).float()
+    # Randomized range finder is materially cheaper than a full 2,688x4,096 SVD.
+    q = 32
+    svd_u, svd_s, svd_v = torch.pca_lowrank(
+        original_residual_matrix, q=q, center=False, niter=2
+    )
+
     local_matrix = torch.empty_like(weight)
     for index, (tr, tc) in enumerate(positions.tolist()):
         degree = tile_degrees[index]
@@ -328,17 +334,33 @@ def main() -> None:
     generator = torch.Generator().manual_seed(SEED + 9001)
     validation_x = torch.randn((64, cols), generator=generator)
     local_oerr = relative_error(F.linear(validation_x, local_matrix), F.linear(validation_x, weight))
+    local_residual_stream = b"".join(tile_residuals)
+    local_residual_z = zlib.compress(local_residual_stream, level=9)
+    local_total = (
+        b"MORPHLOC1" + struct.pack("<II", len(local_coeff_z), len(local_residual_z))
+        + local_coeff_z + local_residual_z
+    )
+    best = None
     if local_werr <= ERROR_LIMIT and local_oerr <= ERROR_LIMIT:
         best = {
             "global_degree": None,
+            "shared_residual_rank": 0,
             "weight_error": local_werr,
             "activation_error": local_oerr,
             "shared_equation_bytes_zlib": len(local_coeff_z),
-            "residual_bytes_zlib": len(residual_z),
+            "shared_residual_factor_bytes_zlib": 0,
+            "residual_bytes_zlib": len(local_residual_z),
             "total_bytes": len(local_total),
-            "shared_meta": {"shared_equations": 0, "shared_equation_parameters": 0, "tile_coefficient_deltas": sum((d + 1) * (d + 2) // 2 for d in tile_degrees)},
-            "representation": "tile-local coefficients only",
+            "shared_meta": {
+                "shared_equations": 0,
+                "shared_equation_parameters": 0,
+                "tile_coefficient_deltas": sum((d + 1) * (d + 2) // 2 for d in tile_degrees),
+            },
+            "shared_residual_tiles": 0,
+            "native_exact_fallback_tiles": sum(1 for p in tile_residuals if p[:1] == b"N"),
+            "representation": "tile-local equations only",
         }
+
     for global_degree in GLOBAL_DEGREES:
         coeff_payload, _rebuilt_coeffs, shared_meta = encode_coefficients(
             tile_coeffs, tile_degrees, positions, (tile_rows, tile_cols), global_degree
@@ -349,44 +371,137 @@ def main() -> None:
         if decoded_degrees != tile_degrees:
             raise AssertionError("shared coefficient degree table failed round-trip")
         shared_coeff_z = zlib.compress(coeff_payload, level=9)
-        matrix_hat = torch.empty_like(weight)
+
+        local_bases = []
+        current_residuals = []
         for index, (tr, tc) in enumerate(positions.tolist()):
             degree = tile_degrees[index]
             terms = (degree + 1) * (degree + 2) // 2
             base = (features[degree] @ rebuilt_coeffs[index, :terms].double()).reshape(TILE, TILE).float()
-            tile_hat = base + tile_residual_tensors[index]
-            matrix_hat[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE] = tile_hat
-        werr = relative_error(matrix_hat, weight)
-        generator = torch.Generator().manual_seed(SEED + 9001)
-        x = torch.randn((64, cols), generator=generator)
-        oerr = relative_error(F.linear(x, matrix_hat), F.linear(x, weight))
-        total_payload = b"MORPHMAT1" + struct.pack("<II", len(shared_coeff_z), len(residual_z)) + shared_coeff_z + residual_z
-        total_bytes = len(total_payload)
-        if werr <= ERROR_LIMIT and oerr <= ERROR_LIMIT:
-            candidate = {
+            original_tile = weight[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE]
+            current_residual = original_tile - base
+            local_bases.append(base)
+            current_residuals.append(current_residual.reshape(-1))
+        current_residual_matrix = torch.stack(current_residuals).float()
+
+        for rank in (0, 1, 2, 4, 8, 16, 32):
+            if rank == 0:
+                factor_coeffs = torch.empty((count, 0), dtype=torch.float16)
+                factor_basis = torch.empty((0, TILE*TILE), dtype=torch.float16)
+                shared_matrix = torch.zeros_like(current_residual_matrix)
+            else:
+                factor_coeffs = (svd_u[:, :rank] * svd_s[:rank]).to(torch.float16)
+                factor_basis = svd_v[:, :rank].T.contiguous().to(torch.float16)
+                shared_matrix = factor_coeffs.float() @ factor_basis.float()
+
+            residual_payloads = []
+            residual_tensors = []
+            matrix_hat = torch.empty_like(weight)
+            used_shared = 0
+            native_fallbacks = 0
+            effective_coeffs = factor_coeffs.clone()
+            for index, (tr, tc) in enumerate(positions.tolist()):
+                degree = tile_degrees[index]
+                original_payload = tile_residuals[index]
+                original_residual_hat = tile_residual_tensors[index]
+                base = local_bases[index]
+                original_tile = weight[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE]
+                use_shared = rank > 0 and original_payload[:1] != b"N"
+                if use_shared:
+                    shared_tile = shared_matrix[index].reshape(TILE, TILE)
+                    residual_target = current_residual_matrix[index].reshape(TILE, TILE) - shared_tile
+                    residual_hat, residual_payload, _ = quantize_e2m1(residual_target)
+                    decoded = decode_e2m1(residual_payload, (TILE, TILE))
+                    candidate_tile = base + shared_tile + decoded
+                    candidate_weight_error = relative_error(candidate_tile, original_tile)
+                    gen = torch.Generator().manual_seed(SEED + 700001 + index)
+                    x = torch.randn((96, TILE), generator=gen)
+                    candidate_output_error = relative_error(
+                        F.linear(x, candidate_tile), F.linear(x, original_tile)
+                    )
+                    if candidate_weight_error <= TILE_LIMIT and candidate_output_error <= TILE_LIMIT:
+                        tagged = b"E" + residual_payload
+                        residual_hat_used = decoded
+                        shared_used = shared_tile
+                        used_shared += 1
+                    else:
+                        tagged = original_payload
+                        residual_hat_used = original_residual_hat
+                        shared_used = torch.zeros_like(shared_tile)
+                        effective_coeffs[index].zero_()
+                        native_fallbacks += int(original_payload[:1] == b"N")
+                else:
+                    tagged = original_payload
+                    residual_hat_used = original_residual_hat
+                    shared_used = torch.zeros((TILE, TILE), dtype=torch.float32)
+                    if original_payload[:1] == b"N":
+                        native_fallbacks += 1
+                    if rank > 0:
+                        effective_coeffs[index].zero_()
+
+                tile_hat = base + shared_used + residual_hat_used
+                matrix_hat[tr*TILE:(tr+1)*TILE, tc*TILE:(tc+1)*TILE] = tile_hat
+                residual_payloads.append(tagged)
+                residual_tensors.append(residual_hat_used)
+
+            weight_error = relative_error(matrix_hat, weight)
+            output_error = relative_error(
+                F.linear(validation_x, matrix_hat), F.linear(validation_x, weight)
+            )
+            residual_stream = b"".join(residual_payloads)
+            residual_z = zlib.compress(residual_stream, level=9)
+            if rank == 0:
+                factor_payload = b""
+            else:
+                factor_payload = (
+                    b"MORPHSVD1" + struct.pack("<III", count, TILE*TILE, rank)
+                    + effective_coeffs.contiguous().view(torch.uint8).numpy().tobytes()
+                    + factor_basis.contiguous().view(torch.uint8).numpy().tobytes()
+                )
+            factor_z = zlib.compress(factor_payload, level=9) if factor_payload else b""
+            total_payload = (
+                b"MORPHMAT2"
+                + struct.pack("<III", len(shared_coeff_z), len(factor_z), len(residual_z))
+                + shared_coeff_z + factor_z + residual_z
+            )
+            total_bytes = len(total_payload)
+            print(json.dumps({
+                "stage": "shared_equation_trial",
                 "global_degree": global_degree,
-                "representation": "shared matrix-wide equations + per-tile coefficient deltas",
-                "weight_error": werr,
-                "activation_error": oerr,
-                "shared_equation_bytes_raw": len(coeff_payload),
-                "shared_equation_bytes_zlib": len(shared_coeff_z),
-                "residual_bytes_raw": len(residual_stream),
+                "shared_residual_rank": rank,
+                "shared_residual_tiles": used_shared,
+                "weight_error": weight_error,
+                "activation_error": output_error,
+                "shared_coefficient_bytes_zlib": len(shared_coeff_z),
+                "shared_residual_factor_bytes_zlib": len(factor_z),
                 "residual_bytes_zlib": len(residual_z),
                 "total_bytes": total_bytes,
-                "shared_meta": shared_meta,
-                "matrix": matrix_hat,
-            }
-            if best is None or total_bytes < best["total_bytes"]:
-                best = candidate
-        print(json.dumps({
-            "stage": "shared_degree_test",
-            "global_degree": global_degree,
-            "weight_error": werr,
-            "activation_error": oerr,
-            "shared_equation_bytes_zlib": len(shared_coeff_z),
-            "total_bytes": total_bytes,
-            "valid": werr <= ERROR_LIMIT and oerr <= ERROR_LIMIT,
-        }), flush=True)
+                "valid": weight_error <= ERROR_LIMIT and output_error <= ERROR_LIMIT,
+            }), flush=True)
+            if weight_error <= ERROR_LIMIT and output_error <= ERROR_LIMIT:
+                candidate = {
+                    "global_degree": global_degree,
+                    "shared_residual_rank": rank,
+                    "weight_error": weight_error,
+                    "activation_error": output_error,
+                    "shared_equation_bytes_zlib": len(shared_coeff_z),
+                    "shared_residual_factor_bytes_zlib": len(factor_z),
+                    "residual_bytes_zlib": len(residual_z),
+                    "total_bytes": total_bytes,
+                    "shared_meta": {
+                        "shared_equations": shared_meta["shared_equations"] + rank,
+                        "shared_equation_parameters": (
+                            shared_meta["shared_equation_parameters"]
+                            + effective_coeffs.numel() + factor_basis.numel()
+                        ),
+                        "tile_coefficient_deltas": shared_meta["tile_coefficient_deltas"],
+                    },
+                    "shared_residual_tiles": used_shared,
+                    "native_exact_fallback_tiles": native_fallbacks,
+                    "representation": "shared coefficient-field equations + shared residual basis equations",
+                }
+                if best is None or total_bytes < best["total_bytes"]:
+                    best = candidate
 
     if best is None:
         raise RuntimeError("No shared-equation representation met both 5% error limits")
@@ -404,8 +519,11 @@ def main() -> None:
         "tile_local_mean_activation_error": sum(x["activation"] for x in tile_errors) / count,
         "tile_local_max_weight_error": max(x["weight"] for x in tile_errors),
         "tile_local_degree_counts": {str(d): tile_degrees.count(d) for d in LOCAL_DEGREES},
-        "native_exact_fallback_tiles": sum(1 for payload in tile_residuals if payload[:1] == b"N"),
+        "native_exact_fallback_tiles": best["native_exact_fallback_tiles"],
         "selected_global_degree": best["global_degree"],
+        "selected_shared_residual_rank": best["shared_residual_rank"],
+        "shared_residual_tiles": best["shared_residual_tiles"],
+        "shared_residual_factor_zlib_bytes": best["shared_residual_factor_bytes_zlib"],
         "selected_representation": best.get("representation", "shared matrix-wide equations"),
         "shared_equations": best["shared_meta"]["shared_equations"],
         "shared_equation_parameters": best["shared_meta"]["shared_equation_parameters"],
