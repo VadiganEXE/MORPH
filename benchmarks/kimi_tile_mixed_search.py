@@ -83,8 +83,8 @@ def fit_additive(weight: torch.Tensor) -> tuple[torch.Tensor, int]:
     return estimate, (row.numel() + col.numel() + 1) * 2
 
 
-def fit_svd(weight: torch.Tensor, rank: int) -> tuple[torch.Tensor, int]:
-    u, s, vh = torch.linalg.svd(weight, full_matrices=False)
+def fit_svd(weight: torch.Tensor, rank: int, factors=None) -> tuple[torch.Tensor, int]:
+    u, s, vh = factors if factors is not None else torch.linalg.svd(weight, full_matrices=False)
     root = s[:rank].clamp_min(0).sqrt()
     left = (u[:, :rank] * root[None, :]).to(torch.float16).float()
     right = (root[:, None] * vh[:rank, :]).to(torch.float16).float()
@@ -120,8 +120,9 @@ def candidates(weight: torch.Tensor) -> list[tuple[str, torch.Tensor, int]]:
     found.append(("row_column_additive", *fit_additive(weight)))
     for degree in (1, 2, 3):
         found.append((f"coordinate_polynomial_degree_{degree}", *fit_poly(weight, degree)))
+    factors = torch.linalg.svd(weight, full_matrices=False)
     for rank in SVD_RANKS:
-        found.append((f"svd_rank_{rank}", *fit_svd(weight, rank)))
+        found.append((f"svd_rank_{rank}", *fit_svd(weight, rank, factors)))
     for clusters in CLUSTERS:
         found.append((f"value_clusters_{clusters}", *fit_clusters(weight, clusters)))
 
@@ -132,7 +133,7 @@ def candidates(weight: torch.Tensor) -> list[tuple[str, torch.Tensor, int]]:
         correction, correction_bytes = fit_svd(weight - poly, rank)
         found.append((f"poly{degree}_then_svd{rank}", poly + correction, poly_bytes + correction_bytes))
     for rank, degree in ((4, 2), (8, 2), (4, 3)):
-        low_rank, low_rank_bytes = fit_svd(weight, rank)
+        low_rank, low_rank_bytes = fit_svd(weight, rank, factors)
         correction, correction_bytes = fit_poly(weight - low_rank, degree)
         found.append((f"svd{rank}_then_poly{degree}", low_rank + correction, low_rank_bytes + correction_bytes))
     return found
@@ -192,6 +193,7 @@ def main() -> None:
         "dataset": REPO,
         "bundle": BUNDLE,
         "tile_size": TILE,
+        "tile_sampling": "16 evenly distributed tiles per matrix (4x4 grid); this is a search sample, not full-matrix coverage",
         "error_limit": ERROR_LIMIT,
         "residual_bits_tested": list(RESIDUAL_BITS),
         "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "value_clusters", "sequential_residual_fitting"],
@@ -214,8 +216,10 @@ def main() -> None:
                 "tile_size": TILE,
                 "tiles": [],
             }
-            for row in range(0, matrix.shape[0] - TILE + 1, TILE):
-                for col in range(0, matrix.shape[1] - TILE + 1, TILE):
+            row_starts = torch.linspace(0, matrix.shape[0] - TILE, 4).round().to(torch.int64).tolist()
+            col_starts = torch.linspace(0, matrix.shape[1] - TILE, 4).round().to(torch.int64).tolist()
+            tile_origins = sorted({(r, c) for r in row_starts for c in col_starts})
+            for row, col in tile_origins:
                     tile = matrix[row:row + TILE, col:col + TILE].contiguous()
                     x = torch.randn(BATCH, TILE)
                     report = evaluate_tile(tile, x)
