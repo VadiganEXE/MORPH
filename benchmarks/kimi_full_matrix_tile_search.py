@@ -255,6 +255,7 @@ def main() -> None:
             tile["estimated_compute_ratio_vs_dense"] for tile in all_tiles
         ) / len(all_tiles),
         "selected_methods": dict(Counter(tile["method"] for tile in all_tiles)),
+        "selected_residual_quantizers": dict(Counter(tile["residual_quantizer"] for tile in all_tiles)),
     }
     Path("kimi_full_matrix_tile_results.json").write_text(json.dumps(result, indent=2))
     lines = [
@@ -284,6 +285,9 @@ def main() -> None:
     lines.extend(["", "## Selected equation families", "", "| Method | Tiles |", "|---|---:|"])
     for method, count in result["summary"]["selected_methods"].items():
         lines.append(f"| {method} | {count:,} |")
+    lines.extend(["", "## Selected residual quantizers", "", "| Quantizer | Tiles |", "|---|---:|"])
+    for quantizer, count in result["summary"]["selected_residual_quantizers"].items():
+        lines.append(f"| {quantizer} | {count:,} |")
     lines.extend(["", "Per-tile results are in the JSON artifact.", ""])
     Path("kimi_full_matrix_tile_results.md").write_text("\n".join(lines))
     print(json.dumps(result["summary"], indent=2))
