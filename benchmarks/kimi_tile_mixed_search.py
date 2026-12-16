@@ -128,6 +128,40 @@ def quantize_residual(
     }
 
 
+def quantize_e2m1_residual(residual: torch.Tensor) -> tuple[torch.Tensor, int, dict]:
+    # MXFP4 E2M1 codebook with one E8M0 power-of-two scale per 32 values.
+    codebook = torch.tensor(
+        [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+         -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
+        dtype=torch.float32,
+    )
+    flat = residual.float().reshape(-1)
+    groups = flat.reshape(-1, 32)
+    required_scales = groups.abs().amax(dim=1) / 6.0
+    exponent = torch.where(
+        required_scales > 0,
+        torch.ceil(torch.log2(required_scales.clamp_min(1e-30))),
+        torch.zeros_like(required_scales),
+    ).clamp(-126, 127)
+    scales = torch.pow(2.0, exponent)
+    normalized = groups / scales[:, None]
+    codes = (normalized[:, :, None] - codebook[None, None, :]).abs().argmin(dim=-1)
+    reconstructed = (codebook[codes] * scales[:, None]).reshape_as(residual)
+    raw_codes = pack_signed_codes(codes, 4, 0)
+    compressed_codes = zlib.compress(raw_codes, level=9)
+    code_entropy_coded = len(compressed_codes) < len(raw_codes)
+    code_bytes = len(compressed_codes) if code_entropy_coded else len(raw_codes)
+    scale_bytes = exponent.numel()
+    return reconstructed, code_bytes + scale_bytes, {
+        "format": "e2m1_mxfp4",
+        "scale_format": "e8m0",
+        "code_bytes": code_bytes,
+        "raw_code_bytes": len(raw_codes),
+        "scale_bytes": scale_bytes,
+        "entropy_coded": code_entropy_coded,
+    }
+
+
 def quantize_sparse_residual(
     residual: torch.Tensor,
     bits: int,
@@ -419,6 +453,27 @@ def evaluate_tile(weight: torch.Tensor, x: torch.Tensor) -> dict:
                 "relative_activation_output_error": activation_error,
                 "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and activation_error <= ERROR_LIMIT,
             })
+        # Native MXFP4-style residual candidate: 4-bit E2M1 symbols + E8M0 scales.
+        e2m1_hat, e2m1_bytes, e2m1_layout = quantize_e2m1_residual(residual)
+        e2m1_reconstructed = base + e2m1_hat
+        e2m1_weight_error = float((e2m1_reconstructed - weight).norm()) / norm
+        e2m1_activation_error = output_relative_error(x, weight, e2m1_reconstructed)
+        e2m1_total_bytes = 24 + base_bytes + e2m1_bytes
+        evaluated.append({
+            "method": name,
+            "residual_bits": 4,
+            "residual_format": "e2m1_mxfp4",
+            "scale_format": "e8m0",
+            "base_bytes": base_bytes,
+            "residual_bytes": e2m1_bytes,
+            "residual_layout": e2m1_layout,
+            "encoded_bytes": e2m1_total_bytes,
+            "native_mxfp4_bytes": baseline_bytes,
+            "ratio_vs_native_mxfp4": baseline_bytes / e2m1_total_bytes,
+            "relative_weight_error": e2m1_weight_error,
+            "relative_activation_output_error": e2m1_activation_error,
+            "meets_95pct_accuracy": e2m1_weight_error <= ERROR_LIMIT and e2m1_activation_error <= ERROR_LIMIT,
+        })
         if base_bytes <= baseline_bytes * 0.75:
             sparse_candidates.append((name, base, base_bytes, residual))
 
@@ -479,7 +534,7 @@ def main() -> None:
         "residual_bits_tested": list(RESIDUAL_BITS),
         "sparse_residual_keep_fractions": [0.125, 0.25, 0.50, 0.75],
         "residual_scale_formats_tested": list(SCALE_FORMATS),
-        "residual_code_stream": "bit-packed signed codes; zlib level 9 used only when smaller than raw packed bytes",
+        "residual_code_stream": "bit-packed codes; zlib level 9 used only when smaller than raw packed bytes; native MXFP4 E2M1 also tested",
         "method_families": ["low_rank_svd", "row_column_separable", "coordinate_polynomial", "row_column_vector_clusters", "value_clusters", "sparse_dct_equations", "sequential_residual_fitting", "greedy_mixed_residual_sequence"],
         "selection_rule": "smallest actual encoded representation satisfying both <=5% relative weight error and <=5% relative activation output error",
         "activation_test": f"{BATCH} seeded Gaussian input vectors per tile; preliminary operator test, not a calibration corpus",
