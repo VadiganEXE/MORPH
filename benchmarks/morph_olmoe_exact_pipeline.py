@@ -40,7 +40,7 @@ def best_tol(w, eq):
     lo, hi = 0.0, float(np.max(diff))
     for _ in range(20):
         mid = (lo + hi) * 0.5
-        err = float(np.linalg.norm(np.where(diff <= mid, 0.0, diff).astype(np.float64)) /
+        err = float(np.linalg.norm(np.where(diff <= mid, diff, 0.0).astype(np.float64)) /
                     max(np.linalg.norm(w.astype(np.float64)), 1e-30))
         if err <= ERROR_LIMIT:
             lo = mid
