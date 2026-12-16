@@ -1,7 +1,7 @@
 name: Kimi shared equations across tile representations
 
 concurrency:
-  group: kimi-shared-tile-equations-\${{ github.ref }}
+  group: kimi-shared-tile-equations
   cancel-in-progress: true
 
 on:
