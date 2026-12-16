@@ -127,7 +127,7 @@ def decode_payload(payload, dtype):
     starts=np.asarray(starts,dtype=np.float64); steps=np.asarray(steps,dtype=np.float64); maxk=np.asarray(maxk,dtype=np.int64)
     decoded=np.empty(n,dtype=dtype)
     ix=np.arange(n,dtype=np.uint64)
-    if mode_id==0:
+    if mode_id in (0,2):
         owner=(ix%count).astype(np.int64)
         k=((ix//count)%(maxk[owner]+1)).astype(np.int64)
         pred=starts[owner]+steps[owner]*k
@@ -205,7 +205,7 @@ def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label, baseline_ra
     for family,steps in (("prime_coprime",PRIME_STEPS),("uniform",UNIFORM_STEPS)):
         starts,steps,maxk,lo,hi=equation_bank(x,steps)
         for mode in ("coordinate","step_indexed","bitmap_coordinate"):
-            assignment=(coordinate_assignment(x,starts,steps,maxk) if mode=="coordinate"
+            assignment=(coordinate_assignment(x,starts,steps,maxk) if mode in ("coordinate","bitmap_coordinate")
                         else best_assignment(x,starts,steps,maxk))
             exact=make_payload(x,starts,steps,maxk,mode,0.0,assignment)
             results.append({"family":family,**exact})
