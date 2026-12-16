@@ -1,5 +1,9 @@
 name: Kimi native MXFP4 cross-expert compression (validated source)
 
+concurrency:
+  group: kimi-native-cross-expert-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   workflow_dispatch:
   push:
