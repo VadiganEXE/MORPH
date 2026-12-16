@@ -2,7 +2,7 @@
 from .equations import Equation, EquationCoverLinear, EquationCoverReport, fit_equation_cover
 from .inventor import InventedEquation, InventorReport, invent_equations
 from .low_rank import LowRankReport, LowRankResidualLinear, fit_low_rank_residual
-from .hybrid import HybridReport, fit_svd_equation_sparse
+from .hybrid import HybridReport, decode_hybrid, fit_svd_equation_sparse
 from .moe import (
     QWEN4_35B_A3B,
     Qwen4MoESpec,
@@ -24,6 +24,7 @@ __all__ = [
     "LowRankResidualLinear",
     "fit_low_rank_residual",
     "HybridReport",
+    "decode_hybrid",
     "fit_svd_equation_sparse",
     "QWEN4_35B_A3B",
     "Qwen4MoESpec",
