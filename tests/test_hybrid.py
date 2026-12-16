@@ -66,3 +66,37 @@ def test_sparse_correction_budget_keeps_only_large_residuals():
     error = torch.linalg.vector_norm(residual.reshape(-1) - reconstructed)
     assert error / torch.linalg.vector_norm(residual) <= 0.0101
     assert indices.numel() < residual.numel()
+
+
+def test_hybrid_storage_tradeoff_at_five_percent_error():
+    rows, cols = 24, 32
+    y = torch.linspace(-1.0, 1.0, rows)[:, None]
+    x = torch.linspace(-1.0, 1.0, cols)[None, :]
+    left = torch.linspace(-0.8, 0.9, rows)[:, None]
+    right = torch.linspace(0.7, -0.6, cols)[None, :]
+    weight = (1.3 * left @ right + 0.22 * torch.sin(2.2 * x + 1.1 * y + 0.35)).float()
+    weight[2, 7] += 0.8
+    weight[9, 21] -= 0.65
+    weight[19, 3] += 0.55
+    report = fit_svd_equation_sparse(
+        weight,
+        rank=1,
+        max_relative_error=0.05,
+        max_equations=2,
+        population_size=28,
+        generations=3,
+        optimization_steps=120,
+        min_validation_r2=0.02,
+        seed=7,
+    )
+    print({
+        "five_percent_error_equations": len(report.equations),
+        "five_percent_sparse_corrections": report.correction_indices.numel(),
+        "five_percent_payload_bytes": report.payload_bytes,
+        "five_percent_compressed_payload_bytes": report.compressed_payload_bytes,
+        "five_percent_original_zlib_bytes": report.original_compressed_bytes,
+        "five_percent_ratio_vs_zlib": report.compression_ratio,
+        "five_percent_relative_error": report.relative_error,
+    })
+    assert report.relative_error <= 0.0501
+    assert torch.equal(report.decode(), report.reconstruction)
