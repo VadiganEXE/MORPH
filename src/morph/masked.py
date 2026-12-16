@@ -292,13 +292,12 @@ def fit_masked_svd_equation(
         equation_bytes, mask_bytes, override_value_bytes, payload,
         compressed_payload_bytes,
     ) = best
-    original_blob = _raw(source)
     return MaskedReport(
         shape=(rows, cols), rank=rank, equations=eq, epsilon=epsilon,
         hit_rate=1.0 - int(mask.sum()) / mask.numel(), override_count=int(mask.sum()),
         override_mask=mask, override_values=values, reconstruction=reconstructed,
-        relative_error=final_error, equation_bytes=len(eq_blob) + 4,
-        svd_bytes=len(svd_blob), mask_bytes=len(mask_blob), override_value_bytes=len(value_blob),
+        relative_error=final_error, equation_bytes=equation_bytes,
+        svd_bytes=len(svd_blob), mask_bytes=mask_bytes, override_value_bytes=override_value_bytes,
         payload_bytes=len(payload), compressed_payload_bytes=compressed_payload_bytes,
         original_bytes=len(original_blob), original_compressed_bytes=original_compressed_bytes,
         candidate_count=candidate_count, search_seconds=time.perf_counter() - started, payload=payload,
