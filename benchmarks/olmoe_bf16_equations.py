@@ -61,6 +61,17 @@ def unpack_unsigned(payload: bytes, count: int, bits: int) -> torch.Tensor:
     return values
 
 
+def self_test_bitpacking() -> None:
+    generator = torch.Generator().manual_seed(SEED)
+    for bits in BITS:
+        count = 4096
+        values = torch.randint(0, 1 << bits, (count,), generator=generator, dtype=torch.int64)
+        encoded = pack_unsigned(values, bits)
+        decoded = unpack_unsigned(encoded, count, bits)
+        if not torch.equal(values, decoded):
+            raise AssertionError(f"{bits}-bit pack/unpack round-trip failed")
+
+
 def quantize_residual(residual: torch.Tensor, bits: int):
     if residual.numel() % GROUP:
         raise ValueError("matrix element count must be divisible by group size")
@@ -88,6 +99,8 @@ def rel_error(actual: torch.Tensor, expected: torch.Tensor) -> float:
 def main() -> None:
     torch.set_num_threads(2)
     torch.manual_seed(SEED)
+    self_test_bitpacking()
+    print(json.dumps({"stage": "bitpacking_self_test", "pass": True}), flush=True)
     path = hf_hub_download(repo_id=REPO, filename=SHARD, repo_type="model")
     with safe_open(path, framework="pt", device="cpu") as f:
         keys = set(f.keys())
@@ -169,7 +182,8 @@ def main() -> None:
                 best = result
     summary = {
         "dataset": REPO,
-        "checkpoint_precision": checkpoint_dtype,\n        "compression_reference_precision": str(weight.dtype),
+        "checkpoint_precision": checkpoint_dtype,
+        "compression_reference_precision": str(weight.dtype),
         "tensor": KEY,
         "shape": [rows, cols],
         "values": weight.numel(),
