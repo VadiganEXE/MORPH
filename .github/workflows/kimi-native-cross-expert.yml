@@ -1,4 +1,4 @@
-name: Kimi native MXFP4 cross-expert compression
+name: Kimi native MXFP4 cross-expert compression (validated source)
 
 on:
   workflow_dispatch:
