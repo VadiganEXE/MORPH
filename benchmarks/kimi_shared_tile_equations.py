@@ -116,7 +116,7 @@ def decode_coefficients(
         raise ValueError("shared coefficient payload shape mismatch")
     degrees = list(payload[offset:offset + tile_count])
     offset += tile_count
-    coeffs = torch.zeros((tile_count, 15), dtype=torch.float32)
+    coeffs = torch.zeros((tile_count, 21), dtype=torch.float32)
     for local_degree in sorted(set(degrees)):
         active = torch.tensor([i for i, d in enumerate(degrees) if d == local_degree], dtype=torch.long)
         terms = (local_degree + 1) * (local_degree + 2) // 2
@@ -187,6 +187,7 @@ def encode_coefficients(
     chunks = [b"MORPHSHR1", struct.pack("<IIII", len(degrees), global_degree, rows, cols)]
     chunks.append(bytes(degrees))
     shared_count = 0
+    shared_equation_count = 0
     delta_count = 0
     # Coefficients are grouped by local polynomial degree, then by monomial.
     for local_degree in sorted(set(degrees)):
@@ -209,9 +210,11 @@ def encode_coefficients(
             chunks.append(fitted16.contiguous().view(torch.uint8).numpy().tobytes())
             chunks.append(delta16.contiguous().view(torch.uint8).numpy().tobytes())
             shared_count += fitted16.numel()
+            shared_equation_count += 1
             delta_count += delta16.numel()
     return b"".join(chunks), coeff_rebuilt, {
-        "shared_equations": shared_count,
+        "shared_equations": shared_equation_count,
+        "shared_equation_parameters": shared_count,
         "tile_coefficient_deltas": delta_count,
         "global_degree": global_degree,
     }
@@ -235,7 +238,7 @@ def main() -> None:
     count = positions.shape[0]
     features = {d: poly_basis(TILE, d) for d in LOCAL_DEGREES}
     pseudoinverses = {d: torch.linalg.pinv(features[d]) for d in LOCAL_DEGREES}
-    tile_coeffs = torch.zeros((count, 15), dtype=torch.float32)
+    tile_coeffs = torch.zeros((count, 21), dtype=torch.float32)
     tile_degrees: list[int] = []
     tile_residuals: list[bytes] = []
     tile_residual_tensors: list[torch.Tensor] = []
@@ -260,7 +263,7 @@ def main() -> None:
                 x = torch.randn((96, TILE), generator=generator)
                 oerr = relative_error(F.linear(x, reconstructed), F.linear(x, tile))
                 terms = coeff16.numel()
-                encoded = len(residual_payload) + terms * 2 + 12
+                encoded = len(residual_payload) + terms * 2 + 13
                 if werr <= TILE_LIMIT and oerr <= TILE_LIMIT:
                     candidates.append((encoded, degree, coeff16, residual_payload, residual_hat, reconstructed, werr, oerr))
             if candidates:
@@ -333,7 +336,7 @@ def main() -> None:
             "shared_equation_bytes_zlib": len(local_coeff_z),
             "residual_bytes_zlib": len(residual_z),
             "total_bytes": len(local_total),
-            "shared_meta": {"shared_equations": 0, "tile_coefficient_deltas": int(tile_coeffs.numel())},
+            "shared_meta": {"shared_equations": 0, "shared_equation_parameters": 0, "tile_coefficient_deltas": sum((d + 1) * (d + 2) // 2 for d in tile_degrees)},
             "representation": "tile-local coefficients only",
         }
     for global_degree in GLOBAL_DEGREES:
@@ -405,6 +408,7 @@ def main() -> None:
         "selected_global_degree": best["global_degree"],
         "selected_representation": best.get("representation", "shared matrix-wide equations"),
         "shared_equations": best["shared_meta"]["shared_equations"],
+        "shared_equation_parameters": best["shared_meta"]["shared_equation_parameters"],
         "tile_coefficient_deltas": best["shared_meta"]["tile_coefficient_deltas"],
         "global_weight_error": best["weight_error"],
         "global_activation_error": best["activation_error"],
