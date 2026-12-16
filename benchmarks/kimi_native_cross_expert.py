@@ -170,9 +170,10 @@ def run_shared_vq(packed_all: np.ndarray, scales_all: np.ndarray,
         index_blob = bitpack_indices(labels, bits)
         proto_blob = pack_nibbles(proto_codes)
         scale_blob = scales_all.tobytes(order="C")
-        header = struct.pack("<4sIIIIII", b"MVQ1", len(EXPERTS), TILE, TILE,
-                             len(proto_codes), bits, len(labels))
-        payload = header + struct.pack("<I", len(proto_blob)) + proto_blob
+        header = struct.pack("<4sIIIIIIII", b"MVQ1", len(EXPERTS), TILE, TILE,
+                             len(proto_codes), bits, len(labels), LAYER, 1)
+        expert_ids_blob = np.asarray(EXPERTS, dtype="<u2").tobytes()
+        payload = header + expert_ids_blob + struct.pack("<I", len(proto_blob)) + proto_blob
         payload += struct.pack("<I", len(index_blob)) + index_blob
         payload += struct.pack("<I", len(scale_blob)) + scale_blob
         zlib_size = len(zlib.compress(payload, 9))
@@ -212,11 +213,15 @@ def run_base_delta(packed_all: np.ndarray, scales_all: np.ndarray,
     rebuilt_codes = ((base_codes[None].astype(np.uint16) + deltas_codes.astype(np.uint16)) & 0x0F).astype(np.uint8)
     rebuilt_scales = ((base_scales[None].astype(np.uint16) + deltas_scales.astype(np.uint16)) & 0xFF).astype(np.uint8)
     exact = bool(np.array_equal(rebuilt_codes, codes[1:]) and np.array_equal(rebuilt_scales, scales_all[1:]))
+    if not exact:
+        raise AssertionError("base-delta decoder failed exact native-symbol round trip")
     base_blob = native_payload(packed_all[0], base_scales)
     delta_code_blob = pack_nibbles(deltas_codes)
     delta_scale_blob = deltas_scales.tobytes(order="C")
-    header = struct.pack("<4sIIII", b"MBD1", len(EXPERTS), TILE, TILE, len(delta_code_blob))
-    payload = header + struct.pack("<I", len(base_blob)) + base_blob
+    header = struct.pack("<4sIIIIII", b"MBD1", len(EXPERTS), TILE, TILE,
+                         len(delta_code_blob), LAYER, 1)
+    expert_ids_blob = np.asarray(EXPERTS, dtype="<u2").tobytes()
+    payload = header + expert_ids_blob + struct.pack("<I", len(base_blob)) + base_blob
     payload += struct.pack("<I", len(delta_code_blob)) + delta_code_blob
     payload += struct.pack("<I", len(delta_scale_blob)) + delta_scale_blob
     zlib_size = len(zlib.compress(payload, 9))
