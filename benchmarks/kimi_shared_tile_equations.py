@@ -87,6 +87,108 @@ def quantize_e2m1(residual: torch.Tensor) -> tuple[torch.Tensor, bytes, float]:
 
 
 
+
+def pack_unsigned_codes(codes: torch.Tensor, bits: int) -> bytes:
+    flat = codes.reshape(-1).to(torch.int64)
+    positions = torch.arange(flat.numel(), dtype=torch.int64) * bits
+    byte_indices = torch.div(positions, 8, rounding_mode="floor")
+    offsets = positions.remainder(8)
+    packed = torch.zeros((flat.numel() * bits + 7) // 8, dtype=torch.int64)
+    packed.scatter_add_(0, byte_indices, (flat << offsets) & 255)
+    crossing = offsets + bits > 8
+    if bool(crossing.any()):
+        packed.scatter_add_(
+            0, byte_indices[crossing] + 1,
+            flat[crossing] >> (8 - offsets[crossing]),
+        )
+    return bytes(packed.to(torch.uint8).tolist())
+
+
+def unpack_unsigned_codes(payload: bytes, count: int, bits: int) -> torch.Tensor:
+    packed = torch.tensor(list(payload), dtype=torch.int64)
+    positions = torch.arange(count, dtype=torch.int64) * bits
+    byte_indices = torch.div(positions, 8, rounding_mode="floor")
+    offsets = positions.remainder(8)
+    mask = (1 << bits) - 1
+    codes = (packed[byte_indices] >> offsets) & mask
+    crossing = offsets + bits > 8
+    if bool(crossing.any()):
+        high = packed[byte_indices[crossing] + 1] << (8 - offsets[crossing])
+        codes[crossing] |= high & mask
+    return codes
+
+
+def quantize_signed_residual(residual: torch.Tensor, bits: int) -> tuple[torch.Tensor, bytes]:
+    if bits not in (1, 2, 3):
+        raise ValueError("signed residual quantizer supports 1, 2, or 3 bits")
+    groups = residual.float().reshape(-1, 32)
+    if bits == 1:
+        means = groups.abs().mean(dim=1)
+        base = torch.where(
+            means > 0,
+            torch.round(torch.log2(means.clamp_min(1e-30))),
+            torch.full_like(means, -126.0),
+        ).clamp(-126, 127)
+        exponent_candidates = (
+            base[:, None] + torch.tensor([-2.0, -1.0, 0.0, 1.0])[None, :]
+        ).clamp(-126, 127)
+        scale_candidates = torch.pow(2.0, exponent_candidates)
+        signs = torch.where(groups >= 0, 1.0, -1.0)
+        recon_candidates = signs[:, None, :] * scale_candidates[:, :, None]
+        errors = (recon_candidates - groups[:, None, :]).square().sum(dim=2)
+        best = errors.argmin(dim=1)
+        exponent = exponent_candidates[torch.arange(groups.shape[0]), best]
+        codes = (groups >= 0).to(torch.int64)
+        reconstructed = (
+            torch.where(codes == 1, 1.0, -1.0)
+            * torch.pow(2.0, exponent)[:, None]
+        ).reshape_as(residual)
+    else:
+        qmax = (1 << (bits - 1)) - 1
+        required = groups.abs().amax(dim=1) / qmax
+        base = torch.where(
+            required > 0,
+            torch.ceil(torch.log2(required.clamp_min(1e-30))),
+            torch.zeros_like(required),
+        ).clamp(-126, 127)
+        exponent_candidates = (
+            base[:, None] + torch.tensor([-2.0, -1.0, 0.0, 1.0])[None, :]
+        ).clamp(-126, 127)
+        scale_candidates = torch.pow(2.0, exponent_candidates)
+        q_candidates = torch.round(
+            groups[:, None, :] / scale_candidates[:, :, None]
+        ).clamp(-qmax, qmax)
+        recon_candidates = q_candidates * scale_candidates[:, :, None]
+        errors = (recon_candidates - groups[:, None, :]).square().sum(dim=2)
+        best = errors.argmin(dim=1)
+        exponent = exponent_candidates[torch.arange(groups.shape[0]), best]
+        q = torch.round(groups / torch.pow(2.0, exponent)[:, None]).clamp(-qmax, qmax)
+        codes = (q + qmax).to(torch.int64)
+        reconstructed = (q * torch.pow(2.0, exponent)[:, None]).reshape_as(residual)
+    payload = (
+        pack_unsigned_codes(codes, bits)
+        + bytes((exponent.to(torch.int16) + 127).to(torch.uint8).tolist())
+    )
+    return reconstructed, payload
+
+
+def decode_signed_residual(payload: bytes, shape: tuple[int, int], bits: int) -> torch.Tensor:
+    count = math.prod(shape)
+    packed_size = (count * bits + 7) // 8
+    scale_count = count // 32
+    if len(payload) != packed_size + scale_count:
+        raise ValueError("invalid signed residual payload length")
+    codes = unpack_unsigned_codes(payload[:packed_size], count, bits)
+    exponent = torch.tensor(list(payload[packed_size:]), dtype=torch.int16) - 127
+    scales = torch.pow(2.0, exponent.float()).repeat_interleave(32)
+    if bits == 1:
+        values = torch.where(codes == 1, 1.0, -1.0)
+    else:
+        qmax = (1 << (bits - 1)) - 1
+        values = (codes - qmax).float()
+    return (values * scales).reshape(shape)
+
+
 def decode_e2m1(payload: bytes, shape: tuple[int, int]) -> torch.Tensor:
     count = math.prod(shape)
     packed_size = (count + 1) // 2
@@ -151,6 +253,9 @@ def decode_tile_residual(
         raise ValueError("empty tile residual payload")
     if payload[:1] == b"E":
         return decode_e2m1(payload[1:], shape)
+    if payload[:1] == b"Q":
+        bits = payload[1]
+        return decode_signed_residual(payload[2:], shape, bits)
     if payload[:1] == b"N":
         packed_size = packed_tile.numel()
         scale_size = scales_tile.numel()
@@ -280,24 +385,34 @@ def main() -> None:
                 coeff16 = coeff.to(torch.float16)
                 base = (design @ coeff16.double()).reshape(TILE, TILE).float()
                 residual = tile - base
-                residual_hat, residual_payload, _ = quantize_e2m1(residual)
-                reconstructed = base + residual_hat
-                werr = relative_error(reconstructed, tile)
-                generator = torch.Generator().manual_seed(SEED + tile_index * 13 + degree)
-                x = torch.randn((96, TILE), generator=generator)
-                oerr = relative_error(F.linear(x, reconstructed), F.linear(x, tile))
-                terms = coeff16.numel()
-                encoded = len(residual_payload) + terms * 2 + 13
-                if werr <= TILE_LIMIT and oerr <= TILE_LIMIT:
-                    candidates.append((encoded, degree, coeff16, residual_payload, residual_hat, reconstructed, werr, oerr))
+                residual_options = []
+                e2m1_hat, e2m1_payload, _ = quantize_e2m1(residual)
+                residual_options.append((b"E" + e2m1_payload, e2m1_hat, "e2m1"))
+                for bits in (1, 2, 3):
+                    signed_hat, signed_payload = quantize_signed_residual(residual, bits)
+                    tagged = b"Q" + bytes([bits]) + signed_payload
+                    residual_options.append((tagged, signed_hat, f"signed_{bits}bit"))
+                for tagged_payload, residual_hat, quantizer_name in residual_options:
+                    reconstructed = base + residual_hat
+                    werr = relative_error(reconstructed, tile)
+                    generator = torch.Generator().manual_seed(SEED + tile_index * 13 + degree)
+                    x = torch.randn((96, TILE), generator=generator)
+                    oerr = relative_error(F.linear(x, reconstructed), F.linear(x, tile))
+                    terms = coeff16.numel()
+                    encoded = len(tagged_payload) + terms * 2 + 12
+                    if werr <= TILE_LIMIT and oerr <= TILE_LIMIT:
+                        candidates.append((
+                            encoded, degree, coeff16, tagged_payload, residual_hat,
+                            reconstructed, werr, oerr, quantizer_name
+                        ))
             if candidates:
                 chosen = min(candidates, key=lambda item: item[0])
-                _, degree, coeff16, residual_payload, residual_hat, reconstructed, werr, oerr = chosen
+                _, degree, coeff16, tagged_payload, residual_hat, reconstructed, werr, oerr, quantizer_name = chosen
                 tile_degrees.append(degree)
                 tile_coeffs[tile_index, :coeff16.numel()] = coeff16.float()
-                tile_raw_residuals.append(residual.clone())
-                tile_local_bases.append(base.clone())
-                tagged_payload = b"E" + residual_payload
+                tile_raw_residuals.append((tile - (features[degree] @ coeff16.double()).reshape(TILE, TILE).float()).clone())
+                tile_local_bases.append((features[degree] @ coeff16.double()).reshape(TILE, TILE).float())
+
             else:
                 # Exact source-format fallback prevents a difficult tile from
                 # forcing the entire matrix over the established error bound.
@@ -318,7 +433,7 @@ def main() -> None:
             tr_scales = scales[tr*TILE:(tr+1)*TILE, tc*TILE//32:(tc+1)*TILE//32].contiguous()
             decoded_residual = decode_tile_residual(tagged_payload, (TILE, TILE), tr_packed, tr_scales)
             if candidates and not torch.equal(decoded_residual, residual_hat):
-                raise AssertionError("E2M1 residual payload failed exact round-trip")
+                raise AssertionError("tile residual payload failed exact round-trip")
             tile_residuals.append(tagged_payload)
             tile_residual_tensors.append(decoded_residual)
             tile_reconstructions.append(reconstructed)
@@ -340,11 +455,9 @@ def main() -> None:
     local_coeff_z = zlib.compress(local_coeff_payload, level=9)
 
     original_residual_matrix = torch.stack(tile_raw_residuals).reshape(count, -1).float()
-    # Randomized range finder is materially cheaper than a full 2,688x4,096 SVD.
-    q = 32
-    svd_u, svd_s, svd_v = torch.pca_lowrank(
-        original_residual_matrix, q=q, center=False, niter=2
-    )
+    # Shared residual SVD did not improve storage in the preceding experiment.
+    # Keep this pass focused on lower-bit residual coding under the same error gate.
+    svd_u = svd_s = svd_v = None
 
     local_matrix = torch.empty_like(weight)
     for index, (tr, tc) in enumerate(positions.tolist()):
@@ -412,7 +525,7 @@ def main() -> None:
             current_residuals.append(current_residual.reshape(-1))
         current_residual_matrix = torch.stack(current_residuals).float()
 
-        for rank in (0, 1, 2, 4, 8, 16, 32):
+        for rank in (0,):
             if rank == 0:
                 factor_coeffs = torch.empty((count, 0), dtype=torch.float16)
                 factor_basis = torch.empty((0, TILE*TILE), dtype=torch.float16)
@@ -566,6 +679,12 @@ def main() -> None:
         "tile_local_mean_activation_error": sum(x["activation"] for x in tile_errors) / count,
         "tile_local_max_weight_error": max(x["weight"] for x in tile_errors),
         "tile_local_degree_counts": {str(d): tile_degrees.count(d) for d in LOCAL_DEGREES},
+        "tile_residual_quantizer_counts": {
+            "e2m1": sum(1 for p in tile_residuals if p[:1] == b"E"),
+            "signed_1bit": sum(1 for p in tile_residuals if p[:2] == b"Q\x01"),
+            "signed_2bit": sum(1 for p in tile_residuals if p[:2] == b"Q\x02"),
+            "signed_3bit": sum(1 for p in tile_residuals if p[:2] == b"Q\x03"),
+        },
         "native_exact_fallback_tiles": best["native_exact_fallback_tiles"],
         "selected_global_degree": best["global_degree"],
         "selected_shared_residual_rank": best["shared_residual_rank"],
