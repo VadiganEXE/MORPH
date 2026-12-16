@@ -552,7 +552,7 @@ def main() -> None:
         "dataset": REPO,
         "bundle": BUNDLE,
         "tile_size": TILE,
-        "tile_sampling": "16 evenly distributed tiles per matrix (4x4 grid); this is a search sample, not full-matrix coverage",
+        "tile_sampling": "16 evenly distributed tiles per matrix (4x4 grid); this is a search sample, not full-matrix coverage; column origins align to MXFP4 group boundaries",
         "error_limit": ERROR_LIMIT,
         "residual_bits_tested": list(RESIDUAL_BITS),
         "sparse_residual_keep_fractions": [0.125, 0.25, 0.50, 0.75],
@@ -579,7 +579,9 @@ def main() -> None:
                 "tiles": [],
             }
             row_starts = torch.linspace(0, matrix.shape[0] - TILE, 4).round().to(torch.int64).tolist()
-            col_starts = torch.linspace(0, matrix.shape[1] - TILE, 4).round().to(torch.int64).tolist()
+            col_starts = (
+                (torch.linspace(0, matrix.shape[1] - TILE, 4).round().to(torch.int64) // 32) * 32
+            ).tolist()
             tile_origins = sorted({(r, c) for r in row_starts for c in col_starts})
             for row, col in tile_origins:
                     tile = matrix[row:row + TILE, col:col + TILE].contiguous()
