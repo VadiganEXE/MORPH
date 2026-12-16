@@ -43,6 +43,12 @@ jobs:
         env:
           HF_HUB_ENABLE_HF_TRANSFER: "0"
         run: PYTHONPATH=src:benchmarks python benchmarks/kimi_full_matrix_tile_search.py
+      - name: Validate 128x128 equations on every tile of ten full matrices
+        env:
+          HF_HUB_ENABLE_HF_TRANSFER: "0"
+          MORPH_TILE_SIZE: "128"
+          MORPH_FULL_RESULT_SUFFIX: "_128"
+        run: PYTHONPATH=src:benchmarks python benchmarks/kimi_full_matrix_tile_search.py
       - uses: actions/upload-artifact@v4
         with:
           name: kimi-tile-mixed-search
@@ -55,4 +61,6 @@ jobs:
             kimi_tile_mixed_search_256_results.md
             kimi_full_matrix_tile_results.json
             kimi_full_matrix_tile_results.md
+            kimi_full_matrix_tile_results_128.json
+            kimi_full_matrix_tile_results_128.md
           if-no-files-found: error
