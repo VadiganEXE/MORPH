@@ -14,6 +14,43 @@ The algorithm repeatedly fits equations to the current residual, accepts only
 equations that eliminate exact source-dtype residual values, subtracts their
 contribution, and leaves every unexplained value in a sparse residual.
 
+## Evolutionary symbolic equation inventor
+
+A separate experimental engine now lives in `morph.inventor`. Unlike the
+existing modular-polynomial cover, it evolves expression trees built from
+coordinate variables, fitted constants, arithmetic, trigonometric functions,
+nonlinearities, and nested compositions. Candidate constants are optimized
+numerically; structures are mutated across generations.
+
+Example:
+
+```python
+from morph import invent_equations
+
+report = invent_equations(
+    weight_matrix,
+    max_equations=8,
+    population_size=40,
+    generations=4,
+    optimization_steps=70,
+)
+for equation in report.equations:
+    print(equation.expression, equation.validation_r2)
+print("equation bytes:", report.equation_bytes)
+print("residual bytes:", report.residual_bytes)
+print("total bytes:", report.represented_bytes)
+print("storage ratio:", report.storage_ratio)
+```
+
+The fit uses a deterministic held-out coordinate split. Equations are accepted
+only when they improve held-out residual error. Remaining residuals are retained
+in the original source dtype; no quantization or sparse-residual shortcut is
+used. Equation ASTs and constants have explicit binary byte accounting.
+Consequently this first inventor is intentionally conservative and will not
+claim compression when the residual remains dense. It currently supports
+2-D matrices and is an evolutionary search baseline, not yet a universal
+equation-discovery solution.
+
 ## Core API
 
 ```python
