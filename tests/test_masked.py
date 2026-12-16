@@ -33,7 +33,7 @@ def test_masked_representation_overrides_wrong_predictions_with_absolute_values(
     decoded = decode_masked(report.to_bytes())
     assert torch.equal(decoded, report.reconstruction)
     assert report.relative_error <= 0.050001
-    assert report.hit_rate == 1.0 - report.override_count / weight.numel()
+    assert abs(report.hit_rate - (1.0 - report.override_count / weight.numel())) < 1e-12
     # All injected outliers must be overridden, so a wrong equation prediction
     # cannot leak through at these coordinates.
     for r, c in ((2, 7), (9, 21), (19, 3)):
