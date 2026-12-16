@@ -147,21 +147,35 @@ def _random_expr(rng: random.Random, constants: list[float], depth: int) -> Expr
 
 def _seed_population(rng: random.Random) -> list[tuple[Expr, list[float]]]:
     population: list[tuple[Expr, list[float]]] = []
-    # These are structural starting points, not a closed equation catalogue:
-    # subsequent mutation can nest and combine them arbitrarily.
+    # Deterministic frequency/phase multistarts make low-depth periodic
+    # structures discoverable despite the non-convex constant-fit landscape.
+    # These are starting points only; evolution can mutate every operator and
+    # compose arbitrary nested expressions afterward.
+    slopes = [(-3.0, -1.0), (-2.0, -1.0), (-1.0, 1.0),
+              (1.0, 1.0), (1.0, 2.0), (2.0, 1.0),
+              (2.0, 2.0), (3.0, 1.0), (1.0, 3.0)]
+    for op in ("sin", "cos"):
+        for a, b in slopes:
+            for phase in (-1.0, 0.0, 1.0):
+                constants = [a, b, phase]
+                inner = (
+                    "add",
+                    ("add", ("mul", ("c", 0), ("x",)),
+                     ("mul", ("c", 1), ("y",))),
+                    ("c", 2),
+                )
+                population.append(((op, inner), constants))
     for op in ("sin", "cos", "tanh"):
         for axes in (("x",), ("y",), ("add", ("x",), ("y",))):
-            for _ in range(2):
-                constants: list[float] = []
-                inner = axes
-                if axes[0] == "add":
-                    left = ("mul", _new_constant(constants, rng), ("x",))
-                    right = ("mul", _new_constant(constants, rng), ("y",))
-                    inner = ("add", left, right)
-                else:
-                    inner = ("mul", _new_constant(constants, rng), axes)
-                inner = ( "add", inner, _new_constant(constants, rng))
-                population.append(((op, inner), constants))
+            constants = []
+            if axes[0] == "add":
+                left = ("mul", _new_constant(constants, rng), ("x",))
+                right = ("mul", _new_constant(constants, rng), ("y",))
+                inner = ("add", left, right)
+            else:
+                inner = ("mul", _new_constant(constants, rng), axes)
+            inner = ("add", inner, _new_constant(constants, rng))
+            population.append(((op, inner), constants))
     for _ in range(24):
         constants = []
         population.append((_random_expr(rng, constants, 3), constants))
