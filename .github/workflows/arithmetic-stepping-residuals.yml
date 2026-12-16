@@ -1,4 +1,4 @@
-name: Arithmetic stepping + exact residual benchmark
+name: Arithmetic stepping + exact residual benchmark (decoder-validated)
 
 on:
   workflow_dispatch:
