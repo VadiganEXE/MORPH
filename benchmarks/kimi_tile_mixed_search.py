@@ -468,14 +468,28 @@ def fit_vector_clusters(weight: torch.Tensor, clusters: int, axis: str) -> tuple
     return approximation, stored
 
 
-def fit_dct_sparse(weight: torch.Tensor, fraction: float) -> tuple[torch.Tensor, int]:
-    n = weight.shape[0]
+_DCT_BASIS_CACHE: dict[int, torch.Tensor] = {}
+
+
+def dct_basis(n: int) -> torch.Tensor:
+    cached = _DCT_BASIS_CACHE.get(n)
+    if cached is not None:
+        return cached
     axis = torch.arange(n, dtype=torch.float32)
     frequency = axis[:, None]
     position = axis[None, :]
     basis = torch.cos(math.pi * (2.0 * position + 1.0) * frequency / (2.0 * n))
     basis[0] *= math.sqrt(1.0 / n)
     basis[1:] *= math.sqrt(2.0 / n)
+    _DCT_BASIS_CACHE[n] = basis
+    return basis
+
+
+def fit_dct_sparse(
+    weight: torch.Tensor, fraction: float, basis: torch.Tensor | None = None
+) -> tuple[torch.Tensor, int]:
+    n = weight.shape[0]
+    basis = basis if basis is not None else dct_basis(n)
     coeff = basis @ weight @ basis.T
     flat = coeff.reshape(-1)
     keep = max(1, math.ceil(flat.numel() * fraction))
