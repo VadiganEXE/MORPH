@@ -83,12 +83,13 @@ def encode_residual(weight: Tensor, spec: dict[str, Any], tol: float):
 
 def _shuffle(residual: Tensor) -> bytes:
     raw = residual.detach().cpu().contiguous().numpy().astype("<f2", copy=False).view("uint8").reshape(-1, 2)
-    return raw[:, 0].tobytes() + raw[:, 1].tobytes()
+     # Little-endian FP16: byte 1 is sign/exponent; byte 0 is mantissa.
+    return raw[:, 1].tobytes() + raw[:, 0].tobytes()
 
 def _unshuffle(data: bytes, count: int) -> bytes:
     if len(data) != count * 2: raise ValueError("bad shuffled FP16 payload length")
     out = bytearray(count * 2)
-    out[0::2], out[1::2] = data[:count], data[count:]
+    out[1::2], out[0::2] = data[:count], data[count:]
     return bytes(out)
 
 def _safetensors_bytes(residual: Tensor, metadata: dict[str, Any]) -> bytes:
@@ -134,14 +135,28 @@ def load_morph(path: str | Path, device="cpu") -> tuple[Tensor, dict[str, Any]]:
     residual = torch.frombuffer(bytearray(buf), dtype=torch.float16).clone().reshape(shape).to(device)
     return residual, metadata
 
-def vector_matmul(x: Tensor, residual: Tensor, metadata: dict[str, Any]) -> Tensor:
-    if x.shape[-1] != residual.shape[1]: raise ValueError("input width mismatch")
-    eq = equation_grid(tuple(residual.shape), metadata["equation"], x.device)
+def vector_matmul(x: Tensor, residual: Tensor, metadata: dict[str, Any], row_block: int = 1) -> Tensor:
+    """Equation-first matmul with row-local residual correction; no dense W/correction."""
+    if x.shape[-1] != residual.shape[1]:
+        raise ValueError("input width mismatch")
+    if row_block <= 0:
+        raise ValueError("row_block must be positive")
+    spec = metadata["equation"]
     r = residual.to(x.device)
-    # Nonzero residuals are misses. signbit additionally catches negative zero.
-    miss = (r != 0) | torch.signbit(r)
-    correction = torch.where(miss, r.float() - eq, torch.zeros_like(eq))
-    return x.float() @ eq.T + x.float() @ correction.T
+    flat = x.reshape(-1, residual.shape[1]).float()
+    out_features, in_features = r.shape
+    result = torch.empty((flat.shape[0], out_features), device=x.device, dtype=torch.float32)
+    for first in range(0, out_features, row_block):
+        last = min(first + row_block, out_features)
+        for row in range(first, last):
+            eq = equation_grid((1, in_features), spec, x.device)[0]
+            miss = (r[row] != 0) | torch.signbit(r[row])
+            nz = torch.nonzero(miss, as_tuple=False).flatten()
+            value = flat @ eq
+            if nz.numel():
+                value = value + flat[:, nz] @ (r[row, nz].float() - eq[nz])
+            result[:, row] = value
+    return result.reshape(*x.shape[:-1], out_features)
 
 def default_candidates() -> list[dict[str, Any]]:
     candidates = [{"terms": [{"kind": "zero"}]}]
