@@ -335,15 +335,17 @@ def build_sparse_correction(
     if candidates.numel() == 0:
         return None
     k = int(candidates[0, 0]) + 1
-    indices = sorted_indices[:k]
+    selected_indices = sorted_indices[:k]
+    order = torch.argsort(selected_indices)
+    indices = selected_indices[order]
     values16 = error[indices].to(torch.float16)
     corrected = quantized.float().reshape(-1).clone()
     corrected[indices] += values16.float()
     corrected = corrected.reshape(TILE, TILE)
-    index_payload = pack_indices12(indices)
+    index_payload = pack_delta_indices(indices)
     value_payload = values16.contiguous().view(torch.uint8).numpy().tobytes()
     payload = (
-        bytes([bits]) + struct.pack("<H", int(indices.numel()))
+        bytes([bits]) + struct.pack("<HH", int(indices.numel()), len(index_payload))
         + signed_payload + index_payload + value_payload
     )
     return corrected, payload
