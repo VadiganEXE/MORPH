@@ -21,7 +21,6 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
       - run: python -m pip install numpy safetensors huggingface_hub hf_xet zstandard
       - name: Run exact in-place zeroed residual pipeline on real OLMoE FP16 weights
         env:
