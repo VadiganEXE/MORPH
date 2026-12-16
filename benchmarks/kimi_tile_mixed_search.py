@@ -165,6 +165,7 @@ def quantize_sparse_residual(
     raw_codes = pack_signed_codes(q, bits, qmax)
     compressed_codes = zlib.compress(raw_codes, level=9)
     code_bytes = min(len(raw_codes), len(compressed_codes))
+    code_entropy_coded = len(compressed_codes) < len(raw_codes)
     if keep_count == 32:
         index_bytes = 0
         index_entropy_coded = False
@@ -180,6 +181,7 @@ def quantize_sparse_residual(
         "values_per_group": keep_count,
         "groups": groups.shape[0],
         "code_bytes": code_bytes,
+        "code_entropy_coded": code_entropy_coded,
         "index_bytes": index_bytes,
         "scale_bytes": scale_bytes,
         "scale_format": scale_format,
@@ -509,7 +511,13 @@ def main() -> None:
             for fmt in ("none", *SCALE_FORMATS)
         },
         "entropy_coded_residual_tiles": sum(
-            x["residual_layout"]["entropy_coded"] for x in chosen
+            x["residual_layout"].get("entropy_coded", False)
+            or x["residual_layout"].get("code_entropy_coded", False)
+            or x["residual_layout"].get("index_entropy_coded", False)
+            for x in chosen
+        ),
+        "sparse_residual_tiles": sum(
+            x["residual_layout"].get("sparse", False) for x in chosen
         ),
     }
     Path("kimi_tile_mixed_search_results.json").write_text(json.dumps(result, indent=2))
