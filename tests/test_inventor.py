@@ -18,6 +18,7 @@ def test_invents_unseen_sinusoidal_equation_and_reduces_residual():
         "discovered_equations": [equation.expression for equation in report.equations],
         "candidate_count": report.candidate_count,
         "validation_error": report.validation_error,
+        "relative_error": report.relative_error,
         "equation_bytes": report.equation_bytes,
         "residual_bytes": report.residual_bytes,
         "residual_compressed_bytes": report.residual_compressed_bytes,
@@ -31,7 +32,9 @@ def test_invents_unseen_sinusoidal_equation_and_reduces_residual():
     })
     assert report.candidate_count > 0
     assert report.equations
-    assert report.validation_error < 0.10
+    assert report.validation_error < 1e-6
+    assert report.relative_error < 1e-6
+    assert report.storage_ratio_vs_zlib > 1.0
     assert report.residual_bytes == weight.numel() * weight.element_size()
 
 
