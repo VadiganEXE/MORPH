@@ -1,0 +1,213 @@
+"""Full-matrix tiled validation of polynomial equations + MXFP4 residuals.
+
+Unlike the exploratory 4x4 sample, this benchmark visits every 64x64 tile in
+all ten selected real Kimi expert matrices. It compares a zero-base residual
+against degree-1/2/3/4/5 coordinate polynomial bases. Every candidate residual
+is encoded as E2M1 nibbles with E8M0 scales and entropy-coded only when smaller.
+A tile is accepted only when both weight and activation-output relative errors
+are <= 5%.
+"""
+from __future__ import annotations
+
+import json
+import math
+from collections import Counter
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+from huggingface_hub import hf_hub_download
+from safetensors import safe_open
+
+from kimi_real_weights import BUNDLE, LAYERS_AND_PROJECTIONS, REPO, decode_mxfp4
+from kimi_tile_mixed_search import (
+    ERROR_LIMIT,
+    TILE,
+    output_relative_error,
+    poly_features,
+    quantize_e2m1_residual,
+)
+
+
+DEGREES = (1, 2, 3, 4, 5)
+BATCH = 32
+SEED = 20261215
+
+
+def prepare_polynomial_bases() -> dict[int, tuple[torch.Tensor, torch.Tensor]]:
+    prepared = {}
+    for degree in DEGREES:
+        features = poly_features(TILE, degree)
+        pseudoinverse = torch.linalg.pinv(features)
+        prepared[degree] = (features, pseudoinverse)
+    return prepared
+
+
+def polynomial_approximation(
+    tile: torch.Tensor, degree: int, prepared: dict[int, tuple[torch.Tensor, torch.Tensor]]
+) -> tuple[torch.Tensor, int]:
+    features, pseudoinverse = prepared[degree]
+    coefficients = (pseudoinverse @ tile.reshape(-1, 1)).to(torch.float16)
+    approximation = (features @ coefficients.float()).reshape_as(tile)
+    return approximation, coefficients.numel() * 2
+
+
+def evaluate_tile(
+    tile: torch.Tensor,
+    x: torch.Tensor,
+    prepared: dict[int, tuple[torch.Tensor, torch.Tensor]],
+) -> dict:
+    norm = float(tile.norm().clamp_min(1e-12))
+    candidates = [("zero_base", torch.zeros_like(tile), 0)]
+    for degree in DEGREES:
+        base, base_bytes = polynomial_approximation(tile, degree, prepared)
+        candidates.append((f"coordinate_polynomial_degree_{degree}", base, base_bytes))
+
+    evaluated = []
+    for name, base, base_bytes in candidates:
+        residual = tile - base
+        residual_hat, residual_bytes, layout = quantize_e2m1_residual(residual)
+        reconstructed = base + residual_hat
+        weight_error = float((reconstructed - tile).norm()) / norm
+        output_error = output_relative_error(x, tile, reconstructed)
+        encoded_bytes = 24 + base_bytes + residual_bytes
+        native_bytes = tile.numel() // 2 + tile.numel() // 32
+        evaluated.append({
+            "method": name,
+            "base_bytes": base_bytes,
+            "residual_bytes": residual_bytes,
+            "encoded_bytes": encoded_bytes,
+            "native_mxfp4_bytes": native_bytes,
+            "ratio_vs_native_mxfp4": native_bytes / encoded_bytes,
+            "relative_weight_error": weight_error,
+            "relative_activation_output_error": output_error,
+            "meets_95pct_accuracy": weight_error <= ERROR_LIMIT and output_error <= ERROR_LIMIT,
+            "residual_layout": layout,
+        })
+    valid = [item for item in evaluated if item["meets_95pct_accuracy"]]
+    if not valid:
+        return min(
+            evaluated,
+            key=lambda item: (
+                max(item["relative_weight_error"], item["relative_activation_output_error"]),
+                item["encoded_bytes"],
+            ),
+        )
+    return min(valid, key=lambda item: (item["encoded_bytes"], item["relative_activation_output_error"]))
+
+
+def main() -> None:
+    torch.set_num_threads(1)
+    torch.manual_seed(SEED)
+    prepared = prepare_polynomial_bases()
+    path = hf_hub_download(repo_id=REPO, filename=BUNDLE, repo_type="model")
+    result = {
+        "dataset": REPO,
+        "bundle": BUNDLE,
+        "tile_size": TILE,
+        "coverage": "every tile in each full source matrix; no tile sampling",
+        "equation_families": ["zero_base", "coordinate_polynomial_degree_1", "coordinate_polynomial_degree_2", "coordinate_polynomial_degree_3", "coordinate_polynomial_degree_4", "coordinate_polynomial_degree_5"],
+        "residual_format": "E2M1 4-bit codes + E8M0 group-of-32 scales; zlib level 9 only when smaller",
+        "error_limit": ERROR_LIMIT,
+        "activation_test": f"{BATCH} seeded Gaussian vectors per tile; synthetic activation distribution, not model-captured activations",
+        "matrices": [],
+    }
+
+    with safe_open(path, framework="pt", device="cpu") as f:
+        keys = set(f.keys())
+        for matrix_index, (layer, projection) in enumerate(LAYERS_AND_PROJECTIONS):
+            prefix = f"language_model.model.layers.{layer}.block_sparse_moe.experts.0.{projection}"
+            pkey, skey = prefix + ".weight_packed", prefix + ".weight_scale"
+            if pkey not in keys or skey not in keys:
+                raise KeyError(f"missing Kimi tensor pair for {prefix}")
+            matrix = decode_mxfp4(f.get_tensor(pkey), f.get_tensor(skey)).float().contiguous()
+            rows, cols = matrix.shape
+            if rows % TILE or cols % TILE:
+                raise ValueError(f"matrix shape {matrix.shape} is not divisible by tile size {TILE}")
+            chosen = []
+            for row in range(0, rows, TILE):
+                for col in range(0, cols, TILE):
+                    tile = matrix[row:row + TILE, col:col + TILE].contiguous()
+                    x = torch.randn(BATCH, TILE)
+                    selected = evaluate_tile(tile, x, prepared)
+                    selected["origin"] = [row, col]
+                    chosen.append(selected)
+
+            native_bytes = matrix.numel() // 2 + matrix.numel() // 32
+            encoded_bytes = sum(item["encoded_bytes"] for item in chosen)
+            valid_count = sum(item["meets_95pct_accuracy"] for item in chosen)
+            method_counts = dict(Counter(item["method"] for item in chosen))
+            matrix_result = {
+                "layer": layer,
+                "projection": projection,
+                "shape": [rows, cols],
+                "tiles": len(chosen),
+                "tiles_meeting_95pct_accuracy": valid_count,
+                "native_mxfp4_bytes": native_bytes,
+                "encoded_bytes": encoded_bytes,
+                "storage_ratio_vs_native_mxfp4": native_bytes / encoded_bytes,
+                "mean_weight_error": sum(x["relative_weight_error"] for x in chosen) / len(chosen),
+                "mean_activation_output_error": sum(x["relative_activation_output_error"] for x in chosen) / len(chosen),
+                "max_weight_error": max(x["relative_weight_error"] for x in chosen),
+                "max_activation_output_error": max(x["relative_activation_output_error"] for x in chosen),
+                "selected_methods": method_counts,
+                "tile_results": chosen,
+            }
+            result["matrices"].append(matrix_result)
+            print(json.dumps({
+                "matrix": f"layer={layer} projection={projection}",
+                "tiles": len(chosen),
+                "tiles_meeting_error": valid_count,
+                "storage_ratio": matrix_result["storage_ratio_vs_native_mxfp4"],
+                "mean_weight_error": matrix_result["mean_weight_error"],
+                "methods": method_counts,
+            }), flush=True)
+
+    all_tiles = [tile for matrix in result["matrices"] for tile in matrix["tile_results"]]
+    total_encoded = sum(matrix["encoded_bytes"] for matrix in result["matrices"])
+    total_native = sum(matrix["native_mxfp4_bytes"] for matrix in result["matrices"])
+    result["summary"] = {
+        "matrices_tested": len(result["matrices"]),
+        "tiles_tested": len(all_tiles),
+        "tiles_meeting_95pct_accuracy": sum(tile["meets_95pct_accuracy"] for tile in all_tiles),
+        "total_encoded_bytes": total_encoded,
+        "total_native_mxfp4_bytes": total_native,
+        "overall_storage_ratio_vs_native_mxfp4": total_native / total_encoded,
+        "mean_weight_error": sum(tile["relative_weight_error"] for tile in all_tiles) / len(all_tiles),
+        "mean_activation_output_error": sum(tile["relative_activation_output_error"] for tile in all_tiles) / len(all_tiles),
+        "selected_methods": dict(Counter(tile["method"] for tile in all_tiles)),
+    }
+    Path("kimi_full_matrix_tile_results.json").write_text(json.dumps(result, indent=2))
+    lines = [
+        "# MORPH — full-matrix tiled polynomial + MXFP4 residual validation",
+        "",
+        f"All {len(all_tiles):,} 64×64 tiles across {len(result['matrices'])} complete Kimi expert matrices were tested.",
+        "",
+        "| Metric | Result |",
+        "|---|---:|",
+        f"| Tiles meeting both 5% error limits | {result['summary']['tiles_meeting_95pct_accuracy']:,}/{len(all_tiles):,} |",
+        f"| Encoded bytes | {total_encoded:,} |",
+        f"| Native MXFP4 bytes | {total_native:,} |",
+        f"| Storage ratio vs native MXFP4 | {total_native / total_encoded:.4f}× |",
+        f"| Mean relative weight error | {result['summary']['mean_weight_error']:.3%} |",
+        f"| Mean activation-output error | {result['summary']['mean_activation_output_error']:.3%} |",
+        "",
+        "| Matrix | Tiles | Meeting error | Size ratio | Mean weight error | Mean output error |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for matrix in result["matrices"]:
+        lines.append(
+            f"| L{matrix['layer']} {matrix['projection']} | {matrix['tiles']} | "
+            f"{matrix['tiles_meeting_95pct_accuracy']} | {matrix['storage_ratio_vs_native_mxfp4']:.4f}× | "
+            f"{matrix['mean_weight_error']:.3%} | {matrix['mean_activation_output_error']:.3%} |"
+        )
+    lines.extend(["", "## Selected equation families", "", "| Method | Tiles |", "|---|---:|"])
+    for method, count in result["summary"]["selected_methods"].items():
+        lines.append(f"| {method} | {count:,} |")
+    lines.extend(["", "Per-tile results are in the JSON artifact.", ""])
+    Path("kimi_full_matrix_tile_results.md").write_text("\n".join(lines))
+    print(json.dumps(result["summary"], indent=2))
+
+
+if __name__ == "__main__":
+    main()
