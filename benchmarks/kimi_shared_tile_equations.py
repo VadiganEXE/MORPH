@@ -59,9 +59,10 @@ def pack_nibbles(codes: torch.Tensor) -> bytes:
 
 
 def quantize_e2m1(residual: torch.Tensor) -> tuple[torch.Tensor, bytes, float]:
+    # Sorted E2M1 magnitudes/signs; signed zero shares the zero code.
     codebook = torch.tensor(
-        [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
-         -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
+        [-6.0, -4.0, -3.0, -2.0, -1.5, -1.0, -0.5, 0.0,
+          0.5,  1.0,  1.5,  2.0,  3.0,  4.0,  6.0],
         dtype=torch.float32,
     )
     groups = residual.float().reshape(-1, 32)
@@ -208,7 +209,8 @@ def main() -> None:
     # matrix error budget. All shared equations act over the complete tile grid.
     rebuilt_matrix = torch.empty_like(weight)
     best = None
-    local_total = b"MORPHLOC1" + zlib.compress(local_coeff_payload, level=9) + residual_z
+    local_coeff_z = zlib.compress(local_coeff_payload, level=9)
+    local_total = b"MORPHLOC1" + struct.pack("<II", len(local_coeff_z), len(residual_z)) + local_coeff_z + residual_z
     local_matrix = torch.empty_like(weight)
     for index, (tr, tc) in enumerate(positions.tolist()):
         degree = tile_degrees[index]
