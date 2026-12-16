@@ -233,7 +233,7 @@ def evaluate(x, dtype_label, dataset, tensor, shape, baseline_label, baseline_ra
     for family,steps in (("prime_coprime",PRIME_STEPS),("uniform",UNIFORM_STEPS)):
         starts,steps,maxk,lo,hi=equation_bank(x,steps)
         for mode in ("coordinate","step_indexed","bitmap_coordinate","zero_grid"):
-            assignment=(coordinate_assignment(x,starts,steps,maxk) if mode in ("coordinate","bitmap_coordinate")
+            assignment=(coordinate_assignment(x,starts,steps,maxk) if mode in ("coordinate","bitmap_coordinate","zero_grid")
                         else best_assignment(x,starts,steps,maxk))
             exact=make_payload(x,starts,steps,maxk,mode,0.0,assignment)
             results.append({"family":family,**exact})
