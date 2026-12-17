@@ -1,41 +1,49 @@
 # MORPH
 
-MORPH tests lossless positional-rule representations for matrices of 4-bit codes.
+MORPH losslessly encodes matrices of 4-bit codes as exact positional membership
+sets. Every coordinate belongs to exactly one of the 16 code-value sets.
 
-## Representation
+## Current binary codec
 
-Each of the 16 possible 4-bit values has an exact membership set over flattened
-matrix coordinates. The set encoder selects the smallest of three exact forms:
-delta-coded sparse positions, per-row runs, or a packed bitmap; empty and full
-sets have constant representations. All 16 sets must be disjoint and cover every
-coordinate. Decoding rejects overlaps, gaps, malformed payloads, and invalid
-indices.
+- One source pass classifies coordinates into 16 sorted buckets.
+- Each class chooses among empty/full constants, delta-coded sparse indices,
+  per-row runs, a packed bitmap, and a periodic residue tile with exact
+  exception flips.
+- Periodic rules encode a repeating (row mod period, column mod period) tile.
+  Candidate periods are currently 1, 2, 4, 8, and 16 on each axis.
+- Bundle and expert records are binary. The previous JSON + hexadecimal
+  representation has been removed.
+- Scale bytes are carried verbatim in each expert record.
+- Decoder rejects overlaps, missing coordinates, malformed records, and
+  trailing bytes.
 
-The serialized bundle includes the class rules, matrix shapes, expert references,
-and scale bytes. The baseline comparison is packed 4-bit codes plus scale bytes.
-No scale data is discarded.
+This is exact storage, not lossy numeric approximation. It does not guarantee
+compression for random-looking matrices; those should fall back to the cheapest
+available exact representation, even if that remains larger than packed MXFP4.
 
-## Tests
+## Run tests
 
 ```sh
 python -m unittest discover -s tests -v
-python benchmarks/benchmark_10_experts.py
-python benchmarks/benchmark_10_experts.py --patterned
+python benchmarks/benchmark_10_experts.py --rows 128 --cols 160 --experts 10
+python benchmarks/benchmark_10_experts.py --rows 128 --cols 160 --experts 10 --patterned
 ```
 
-GitHub Actions runs exact round-trip tests and two small 10-expert synthetic
-benchmarks on every push and pull request to `main`.
+## Benchmark status and limitations
 
-## Important limits
+The current benchmark creates synthetic uniform-random and synthetic periodic
+matrices. It is not a Kimi checkpoint test. The dimensions used by the default
+benchmark are configurable and must not be assumed to match any particular
+Kimi tensor.
 
-The benchmark currently generates synthetic matrices. The default shape
-(3072 x 3584) is a requested test shape, not a claim that it matches a verified
-Kimi tensor. No real Kimi checkpoint reader is included yet. Real validation
-requires inspecting the actual checkpoint metadata and tensor layout, then
-running the same exactness and byte-count comparison on ten actual expert
-matrices from a consistent projection.
+Real validation still requires:
+1. Identify the exact Kimi checkpoint and inspect its safetensors index/config.
+2. Verify the actual expert projection tensor names, dimensions, nibble ordering,
+   scale dtype, scale block geometry, and scale tensor layout.
+3. Load ten real expert matrices from one consistent projection.
+4. Compare complete original packed code + scale bytes against complete MORPH
+   bundle bytes, and verify exact decode of both codes and scales.
 
-The method is lossless but not guaranteed to compress random-looking data.
-For random class memberships, sparse positions, row runs, or bitmaps can exceed
-the packed 4-bit baseline. The benchmark reports the actual result rather than
-assuming positional equations will win.
+The synthetic scale generator currently uses one byte per 32 codes only as a
+placeholder benchmark layout. It is not a claim about the checkpoint's actual
+scale encoding.
