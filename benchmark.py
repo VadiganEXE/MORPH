@@ -59,7 +59,10 @@ def make_quantized_store(model_dir, plan, P):
             self.base = base
             self.plan = plan
             self.P = P
-            self._cache = {}
+            from collections import OrderedDict
+
+            self._cache = OrderedDict()  # bounded LRU of quantized experts
+            self._cache_max = 48  # ~48 experts x 3 mats x ~0.5MB fp32
 
         def get(self, key):
             if ".mlp.experts." in key:
@@ -70,6 +73,7 @@ def make_quantized_store(model_dir, plan, P):
                     L, E = int(m.group(1)), int(m.group(2))
                     if self.plan.get(f"{L},{E}", 0):
                         if key in self._cache:
+                            self._cache.move_to_end(key)
                             return self._cache[key]
                         w = self.base.get(key)
                         codes, se = quantize_mxfp4(w)
@@ -77,6 +81,8 @@ def make_quantized_store(model_dir, plan, P):
 
                         wq = dequantize_mxfp4(codes, se).reshape(w.shape).astype(np.float32)
                         self._cache[key] = wq
+                        while len(self._cache) > self._cache_max:
+                            self._cache.popitem(last=False)
                         return wq
             return self.base.get(key)
 
@@ -86,8 +92,14 @@ def make_quantized_store(model_dir, plan, P):
         def keys(self):
             return self.base.keys
 
+        @property
+        def handles(self):
+            return self.base.handles
+
         def shape(self, key):
             return self.base.shape(key)
+
+
 
     return QuantStore(TensorStore(model_dir), plan, P)
 
@@ -163,7 +175,7 @@ def main():
         eng.store = qstore
         eng.P = P
         eng.bundle = None
-        eng.layer_cache = {}
+        eng.layer_cache = __import__("collections").OrderedDict()
         eng.cache_layers = 1
         eng.lru_stats = {"hits": 0, "misses": 0, "expert_loads": 0}
         eng.cfg = json.load(open(os.path.join(MDIR, "config.json")))
