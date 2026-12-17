@@ -5,7 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from morph_rules import baseline_size, decode_bundle, encode_bundle, encode_expert
 
