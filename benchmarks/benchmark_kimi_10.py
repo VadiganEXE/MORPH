@@ -154,7 +154,7 @@ def main() -> None:
         "matrices": metadata,
     }
     report_path = Path(args.report)
-    report_path.write_text(json.dumps(report, indent=2) + "\\n", encoding="utf-8")
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
 
 
