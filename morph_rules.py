@@ -127,9 +127,10 @@ def periodic_candidate(indices: list[int], rows: int, cols: int) -> tuple[bytes,
     for index in indices:
         membership[index] = 1
     best = None
-    max_r, max_c = min(rows, 16), min(cols, 16)
-    for pr in range(1, max_r + 1):
-        for pc in range(1, max_c + 1):
+    periods_r = [p for p in (1, 2, 4, 8, 16) if p <= rows]
+    periods_c = [p for p in (1, 2, 4, 8, 16) if p <= cols]
+    for pr in periods_r:
+        for pc in periods_c:
             tile = [0] * (pr * pc)
             counts = [0] * (pr * pc)
             for r in range(rows):
@@ -212,7 +213,7 @@ def decode_class(data: memoryview, pos: int, rows: int, cols: int) -> tuple[list
     if kind == 5:
         pr, pos = read_uvarint(data, pos)
         pc, pos = read_uvarint(data, pos)
-        if not (1 <= pr <= min(rows, 16) and 1 <= pc <= min(cols, 16)):
+        if pr not in (1, 2, 4, 8, 16) or pc not in (1, 2, 4, 8, 16) or pr > rows or pc > cols:
             raise ValueError("invalid periodic tile dimensions")
         tile_n = pr * pc
         tile_bytes = (tile_n + 7) // 8
