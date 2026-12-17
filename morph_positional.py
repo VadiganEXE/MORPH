@@ -233,7 +233,7 @@ def _encode_positions(indices: Sequence[int], rows: int, cols: int,
             rule_definition_cost = (len(_uv(pr)) + len(_uv(pc)) +
                                     len(_uv(len(tile_bytes))) + len(tile_bytes))
         record = b"\x04" + _uv(proposed_id) + exception_payload
-        total_cost = 1 + len(record) + rule_definition_cost
+        total_cost = len(record) + rule_definition_cost
         candidates.append((total_cost, 4, record, (key, exceptions)))
 
     _, selected_kind, selected_record, selected_data = min(
