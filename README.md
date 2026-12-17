@@ -47,3 +47,30 @@ Real validation still requires:
 The synthetic scale generator currently uses one byte per 32 codes only as a
 placeholder benchmark layout. It is not a claim about the checkpoint's actual
 scale encoding.
+
+## Real Kimi checkpoint benchmark
+
+A loader for the previously selected real source is now included:
+
+- Repository: `AlephFunk/Kimi-K3.1-Pro-expert-slices-0-15`
+- Selection: layer 1, routed experts 0–9, projection `w1`
+- Expected logical matrix: 3072 × 3584 MXFP4 codes
+- The loader reads packed uint8 nibbles and the matching raw scale tensor;
+  it does not dequantize to FP16.
+- It checks nibble repacking and exact MORPH code + scale round-trip.
+
+Install optional dependencies and run:
+
+```sh
+python -m pip install -r requirements-kimi.txt
+python benchmarks/benchmark_kimi_10.py
+```
+
+Each routed expert is stored in a separate roughly 1.6 GB bundle. The script
+downloads one bundle at a time and removes the local cached blob after extracting
+the selected matrix. It requires enough network transfer for ten bundles. Use
+`--keep-cache` to retain downloaded files. Output is written to
+`kimi_morph_10_experts.morph` and a byte-count report is printed.
+
+The real benchmark is not considered complete until this command has actually
+run against the remote tensors and reports exact code/scale reconstruction.
