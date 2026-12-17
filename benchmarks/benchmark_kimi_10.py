@@ -65,7 +65,10 @@ def load_one(repo_id: str, expert_id: int, layer: int, projection: str,
     finally:
         if not keep_cache:
             try:
+                resolved = path.resolve()
                 path.unlink()
+                if resolved != path and resolved.is_file():
+                    resolved.unlink()
                 # Remove empty snapshot parent directories only; leave hub refs intact.
                 parent = path.parent
                 while parent.name and parent != Path.home() / ".cache":
