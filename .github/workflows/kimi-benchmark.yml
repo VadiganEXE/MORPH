@@ -9,6 +9,10 @@ on:
       - ".github/workflows/kimi-benchmark.yml"
   workflow_dispatch:
 
+concurrency:
+  group: morph-kimi-real-benchmark
+  cancel-in-progress: true
+
 jobs:
   kimi-real-data:
     runs-on: ubuntu-latest
