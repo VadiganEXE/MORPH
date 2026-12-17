@@ -37,6 +37,8 @@ PROMPTS = [
     "Photosynthesis converts sunlight into",
     "To sort a list in Python, you can use",
 ]
+BENCH_PROMPTS = PROMPTS[:4]  # CPU budget: 4 prompts x 4 configs
+MAX_NEW = 8
 
 
 def rss_gb():
@@ -94,7 +96,7 @@ def run_config(name, engine, tok, max_new=24):
     res = {"config": name, "prompts": []}
     tot_dec = 0.0
     tot_tok = 0
-    for p in PROMPTS:
+    for p in BENCH_PROMPTS:
         ids = tok(p)["input_ids"]
         t0 = time.time()
         logits, states = engine.forward(ids)
@@ -146,9 +148,9 @@ def main():
 
     # baseline
     eng = Engine(MDIR, cache_layers=1)
-    results["baseline"] = run_config("baseline", eng, tok, max_new=16)
+    results["baseline"] = run_config("baseline", eng, tok, max_new=MAX_NEW)
 
-    for pct in (25, 40, 50):
+    for pct in (32, 40, 50):
         plan, meta = load_bundle_plan(pct)
         # engine over quantized store
         eng = Engine.__new__(Engine)
@@ -186,11 +188,11 @@ def main():
         eng.rope = Rope(c["head_dim"], rp.get("partial_rotary_factor", 1.0), rp.get("rope_theta", 10000.0), rp.get("mrope_section", [0, 0, 0]))
         eng.final_w = None
         eng.embed_key = f"{P}.embed_tokens.weight"
-        results[f"morph{pct}"] = run_config(f"morph{pct}", eng, tok, max_new=16)
+        results[f"morph{pct}"] = run_config(f"morph{pct}", eng, tok, max_new=MAX_NEW)
 
     # KL between baseline and morph distributions at prompt positions
     base = results["baseline"]
-    for pct in (25, 40, 50):
+    for pct in (32, 40, 50):
         # compute KL from stored ppl runs is not possible; approximate via
         # output drift: fraction of identical greedy tokens
         m = results[f"morph{pct}"]

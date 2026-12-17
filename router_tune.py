@@ -98,7 +98,7 @@ def rft(model_dir: str, bundle_plan: dict | None = None, steps: int = 50, lr: fl
 
 def main():
     cfg = load_config()
-    rft(cfg["model"]["path"], steps=cfg["router_tune"]["steps"], lr=cfg["router_tune"]["lr"])
+    rft(cfg["model"]["path"], steps=int(cfg["router_tune"]["steps"]), lr=float(cfg["router_tune"]["lr"]))
 
 
 if __name__ == "__main__":
