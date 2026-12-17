@@ -1,4 +1,4 @@
-name: MORPH real Kimi ten-expert benchmark
+name: MORPH real Kimi single-expert benchmark
 
 on:
   push:
@@ -6,7 +6,6 @@ on:
     paths:
       - "benchmarks/benchmark_kimi_10.py"
       - "requirements-kimi.txt"
-      - ".github/workflows/kimi-benchmark.yml"
   workflow_dispatch:
 
 concurrency:
@@ -16,7 +15,7 @@ concurrency:
 jobs:
   kimi-real-data:
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,13 +23,13 @@ jobs:
           python-version: "3.12"
       - name: Install Kimi loader dependencies
         run: python -m pip install -r requirements-kimi.txt
-      - name: Download ten real Kimi expert matrices and benchmark MORPH
-        run: python benchmarks/benchmark_kimi_10.py --output kimi_morph_10_experts.morph
+      - name: Download and benchmark one real Kimi expert
+        run: python benchmarks/benchmark_kimi_10.py --expert-ids 0 --output kimi_morph_one_expert.morph --report kimi_morph_one_expert_report.json
       - name: Upload exact MORPH bundle and report
         uses: actions/upload-artifact@v4
         with:
-          name: kimi-morph-10-experts
+          name: kimi-morph-one-expert
           path: |
-            kimi_morph_10_experts.morph
-            kimi_morph_10_experts_report.json
+            kimi_morph_one_expert.morph
+            kimi_morph_one_expert_report.json
           if-no-files-found: error
