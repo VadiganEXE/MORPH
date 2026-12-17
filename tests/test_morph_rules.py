@@ -29,6 +29,7 @@ class MorphExactnessTests(unittest.TestCase):
         scales = bytes(range(32))
         record = encode_expert(codes, rows, cols, scales)
         self.assertEqual(decode_expert(record), (codes, scales))
+        self.assertLess(len(record), baseline_size(codes, scales))
 
     def test_bundle_round_trip(self):
         rng = random.Random(7)
