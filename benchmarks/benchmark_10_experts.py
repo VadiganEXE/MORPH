@@ -54,6 +54,8 @@ def main() -> None:
             raise SystemExit(f"exact reconstruction failed: {name}")
     elapsed = time.perf_counter() - started
     morph_total = len(blob)
+    if args.patterned and morph_total >= baseline:
+        raise SystemExit("periodic positive control failed to beat packed baseline")
     result = {
         "dataset": "synthetic_patterned" if args.patterned else "synthetic_uniform_random",
         "experts": args.experts,
