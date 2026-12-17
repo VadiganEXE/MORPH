@@ -17,11 +17,20 @@ class MorphExactnessTests(unittest.TestCase):
         codes = bytes(rng.randrange(16) for _ in range(31 * 37))
         scales = bytes(rng.randrange(256) for _ in range(37))
         record = encode_expert(codes, 31, 37, scales)
-        decoded, decoded_scales = decode_expert(record)
-        self.assertEqual(decoded, codes)
-        self.assertEqual(decoded_scales, scales)
+        self.assertEqual(decode_expert(record), (codes, scales))
 
-    def test_bundle_round_trip_and_dedup(self):
+    def test_periodic_matrix_with_noise_exact_round_trip(self):
+        rng = random.Random(9)
+        rows, cols = 64, 80
+        values = bytearray(((r % 4) * 4 + (c % 4)) for r in range(rows) for c in range(cols))
+        for _ in range(100):
+            values[rng.randrange(len(values))] = rng.randrange(16)
+        codes = bytes(values)
+        scales = bytes(range(32))
+        record = encode_expert(codes, rows, cols, scales)
+        self.assertEqual(decode_expert(record), (codes, scales))
+
+    def test_bundle_round_trip(self):
         rng = random.Random(7)
         codes = bytes(rng.randrange(16) for _ in range(16 * 19))
         scales = bytes(range(10))
