@@ -136,6 +136,10 @@ def periodic_candidate(indices: list[int], rows: int, cols: int) -> tuple[bytes,
             # Cheap deterministic sample rejects random-looking sets before
             # doing a full exception scan for this candidate period.
             stride = max(1, size // 512)
+            # Avoid aliasing periodic residue classes (e.g. stride=40 on a
+            # 4x4 repeating tile samples only one column residue).
+            while stride % 2 == 0:
+                stride += 1
             for index in range(0, size, stride):
                 r, col = divmod(index, cols)
                 k = (r % pr) * pc + (col % pc)
