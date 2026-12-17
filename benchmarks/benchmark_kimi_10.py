@@ -25,7 +25,7 @@ ROWS, COLS = 3072, 3584
 
 
 def load_one(repo_id: str, expert_id: int, layer: int, projection: str,
-             keep_cache: bool) -> tuple[str, bytes, bytes, str, tuple[int, ...]]:
+             keep_cache: bool) -> tuple[str, bytes, bytes, str, tuple[int, ...], tuple[int, ...], str]:
     try:
         from huggingface_hub import hf_hub_download
         from safetensors import safe_open
