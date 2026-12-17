@@ -135,7 +135,7 @@ def periodic_candidate(indices: list[int], rows: int, cols: int) -> tuple[bytes,
             counts = [0] * (pr * pc)
             # Cheap deterministic sample rejects random-looking sets before
             # doing a full exception scan for this candidate period.
-            stride = max(1, size // 4096)
+            stride = max(1, size // 512)
             for index in range(0, size, stride):
                 r, col = divmod(index, cols)
                 k = (r % pr) * pc + (col % pc)
