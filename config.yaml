@@ -1,0 +1,42 @@
+# MORPH v2 pipeline configuration — target model: luvette/Qwen3.5-2B-MoE-A1.3B-abliterated
+model:
+  path: /home/z/my-project/models/qwen35-2b-moe-abliterated
+  name: luvette/Qwen3.5-2B-MoE-A1.3B-abliterated
+
+quant:
+  format: mxfp4           # E2M1 codes + E8M0 scales
+  block: 32                # elements per scale block
+  targets: routed_experts  # Phase 1: only gate/up/down of routed experts
+  keep_bf16:               # layers fully excluded from quantization (none)
+
+code_tables:
+  min_rule_gain: 2         # bytes a rule must save vs exceptions to be kept (MDL)
+  dict_min_freq: 3         # a dictionary pattern must occur >= this often
+  dict_min_gain: 4         # and save >= this many bytes total
+  max_rules_per_code: 24   # MDL search cap
+
+sensitivity:
+  calib_prompts: 8         # short calibration prompts for KL scoring
+  max_tokens: 96
+
+allocator:
+  # NOTE: 25% is infeasible for Phase 1 on this model: full MXFP4 compression
+  # of every routed expert already yields 26.6% of routed bytes (0.5 B/elem +
+  # E8M0 scales), and >=2 BF16 experts/layer pushes the floor to ~31%.
+  budgets: [0.32, 0.40, 0.50]   # routed-expert byte budgets
+  min_high_prec_per_layer: 2    # >= k experts per layer kept BF16
+  solver: scipy.milp
+
+packer:
+  out_dir: /home/z/my-project/download/morph_bundles
+  verify: exact            # bit-exact reconstruction check on unpack
+
+router_tune:
+  enabled: false           # RFT is optional; default off in Phase 1
+  steps: 200
+  lr: 1e-4
+
+benchmark:
+  prompts_file: /home/z/my-project/morph/prompts.yaml
+  max_new_tokens: 64
+  measures: [tok_s, rss_mb, ppl, kl, chat]
