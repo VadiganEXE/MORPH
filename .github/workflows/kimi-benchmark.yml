@@ -26,5 +26,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: kimi-morph-10-experts
-          path: kimi_morph_10_experts.morph
+          path: |
+            kimi_morph_10_experts.morph
+            kimi_morph_10_experts_report.json
           if-no-files-found: error
