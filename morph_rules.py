@@ -133,21 +133,34 @@ def periodic_candidate(indices: list[int], rows: int, cols: int) -> tuple[bytes,
         for pc in periods_c:
             tile = [0] * (pr * pc)
             counts = [0] * (pr * pc)
-            for r in range(rows):
-                base = r * cols
-                for c in range(cols):
-                    k = (r % pr) * pc + (c % pc)
-                    counts[k] += 1
-                    tile[k] += membership[base + c]
-            # Majority template minimizes exception count for this period.
-            bits = [tile[k] * 2 >= counts[k] for k in range(pr * pc)]
+            # Cheap deterministic sample rejects random-looking sets before
+            # doing a full exception scan for this candidate period.
+            stride = max(1, size // 4096)
+            for index in range(0, size, stride):
+                r, col = divmod(index, cols)
+                k = (r % pr) * pc + (col % pc)
+                counts[k] += 1
+                tile[k] += membership[index]
+            bits = [tile[k] * 2 >= counts[k] if counts[k] else False
+                    for k in range(pr * pc)]
+            sample_total = 0
+            sample_misses = 0
+            for index in range(0, size, stride):
+                r, col = divmod(index, cols)
+                predicted = bits[(r % pr) * pc + (col % pc)]
+                if predicted != bool(membership[index]):
+                    sample_misses += 1
+                sample_total += 1
+            if sample_misses > sample_total * 0.20:
+                continue
+            # Only promising templates pay for a full exact exception scan.
             exceptions = []
             for r in range(rows):
                 base = r * cols
-                for c in range(cols):
-                    predicted = bits[(r % pr) * pc + (c % pc)]
-                    if predicted != bool(membership[base + c]):
-                        exceptions.append(base + c)
+                for col in range(cols):
+                    predicted = bits[(r % pr) * pc + (col % pc)]
+                    if predicted != bool(membership[base + col]):
+                        exceptions.append(base + col)
             tile_bytes = pack_bits(bits)
             exception_bytes = encode_sparse(exceptions)
             candidate = (uvarint(pr) + uvarint(pc) + tile_bytes +
