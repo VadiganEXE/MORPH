@@ -1,0 +1,3 @@
+huggingface_hub>=0.26
+safetensors>=0.4
+numpy>=1.26
