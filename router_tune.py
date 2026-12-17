@@ -65,16 +65,15 @@ def rft(model_dir: str, bundle_plan: dict | None = None, steps: int = 50, lr: fl
         ids = tok(p)["input_ids"]
         h = store.get_rows(f"{P}.embed_tokens.weight", ids).astype(np.float32)
         hidden.append(h)
-    Hs = np.concatenate(hidden, axis=0)
+    Hs = np.concatenate(hidden, axis=0).astype(np.float32)
+    if Hs.dtype.kind not in "fi":
+        raise RuntimeError(f"unexpected hidden dtype {Hs.dtype}")
 
     tuned = {}
     for L in range(24):
         W = eng._layer(L)
-        x = hidden  # per prompt
-        # teacher logits (pristine router)
-        logits_t = Hs @ W["router"].T
-        # student router (starts equal); gradient descent on KL
-        R = W["router"].copy()
+        R = W["router"].astype(np.float32)
+        logits_t = Hs @ R.T  # teacher: pristine router logits
         for step in range(steps):
             logits_s = Hs @ R.T
             # KL(t||s) = sum p_t (log p_t - log p_s)
