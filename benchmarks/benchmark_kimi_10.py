@@ -89,6 +89,7 @@ def main() -> None:
     parser.add_argument("--expert-ids", default="0,1,2,3,4,5,6,7,8,9")
     parser.add_argument("--keep-cache", action="store_true")
     parser.add_argument("--output", default="kimi_morph_10_experts.morph")
+    parser.add_argument("--report", default="kimi_morph_10_experts_report.json")
     args = parser.parse_args()
     expert_ids = [int(x) for x in args.expert_ids.split(",") if x.strip()]
     if len(expert_ids) != 10 or len(set(expert_ids)) != 10:
@@ -152,6 +153,8 @@ def main() -> None:
         "output": str(output.resolve()),
         "matrices": metadata,
     }
+    report_path = Path(args.report)
+    report_path.write_text(json.dumps(report, indent=2) + "\\n", encoding="utf-8")
     print(json.dumps(report, indent=2))
 
 
