@@ -1,13 +1,13 @@
 """Adaptive positional integer-tensor codec for MORPH.
 
-The stored symbols are NOT stored per element. For each symbol actually present
-in the tensor, MORPH stores a positional set: a bitset, a positional equation
-(periodic residue rule), or a sparse/run representation. Periodic equations are
-interned globally within a tensor so identical rules are stored once.
+Each distinct integer symbol actually present in a tensor owns one positional
+set. Positions are encoded as sparse indices, row runs, packed bits, or an
+exact periodic equation plus exception flips. Periodic equation templates are
+deduplicated and shared across symbol tables within the tensor.
 
-This codec is exact for signed 64-bit integer symbols. Floating/quantized tensor
-formats must first supply a reversible symbol mapping and preserve its metadata;
-this module deliberately does not round floats.
+This is an exact signed-int64 symbol codec. It does not round floating-point
+weights: callers must provide a reversible symbolization and preserve its
+scale/format metadata separately.
 """
 from __future__ import annotations
 
@@ -73,178 +73,190 @@ def _unpack_bits(buf: memoryview, count: int) -> list[bool]:
 
 def _sparse(indices: Sequence[int]) -> bytes:
     out = bytearray()
-    prev = -1
-    for x in indices:
-        if x <= prev:
+    previous = -1
+    for index in indices:
+        if index <= previous:
             raise ValueError("positions must be sorted and unique")
-        out += _uv(x - prev - 1)
-        prev = x
+        out += _uv(index - previous - 1)
+        previous = index
     return bytes(out)
 
 
-def _decode_sparse(buf: memoryview, p: int, count: int, size: int):
-    out, prev = [], -1
+def _decode_sparse(buf: memoryview, pos: int, count: int, size: int):
+    result, previous = [], -1
     for _ in range(count):
-        d, p = _read_uv(buf, p)
-        prev += d + 1
-        if prev >= size:
+        delta, pos = _read_uv(buf, pos)
+        previous += delta + 1
+        if previous >= size:
             raise ValueError("position outside tensor")
-        out.append(prev)
-    return out, p
+        result.append(previous)
+    return result, pos
 
 
 def _runs(indices: Sequence[int], rows: int, cols: int) -> bytes:
     out = bytearray()
     cursor = 0
-    for r in range(rows):
-        end_row = (r + 1) * cols
-        runs = []
-        while cursor < len(indices) and indices[cursor] < end_row:
-            c = indices[cursor] - r * cols
-            if not runs or c != runs[-1][0] + runs[-1][1]:
-                runs.append([c, 1])
+    for row in range(rows):
+        row_end = (row + 1) * cols
+        row_runs = []
+        while cursor < len(indices) and indices[cursor] < row_end:
+            col = indices[cursor] - row * cols
+            if not row_runs or col != row_runs[-1][0] + row_runs[-1][1]:
+                row_runs.append([col, 1])
             else:
-                runs[-1][1] += 1
+                row_runs[-1][1] += 1
             cursor += 1
-        out += _uv(len(runs))
+        out += _uv(len(row_runs))
         end = 0
-        for start, length in runs:
+        for start, length in row_runs:
             out += _uv(start - end) + _uv(length)
             end = start + length
     return bytes(out)
 
 
-def _decode_runs(buf: memoryview, p: int, rows: int, cols: int):
-    out = []
-    for r in range(rows):
-        n, p = _read_uv(buf, p)
+def _decode_runs(buf: memoryview, pos: int, rows: int, cols: int):
+    result = []
+    for row in range(rows):
+        count, pos = _read_uv(buf, pos)
         end = 0
-        for _ in range(n):
-            gap, p = _read_uv(buf, p)
-            length, p = _read_uv(buf, p)
+        for _ in range(count):
+            gap, pos = _read_uv(buf, pos)
+            length, pos = _read_uv(buf, pos)
             start = end + gap
             stop = start + length
             if length == 0 or stop > cols:
                 raise ValueError("invalid row run")
-            out.extend(r * cols + c for c in range(start, stop))
+            result.extend(row * cols + col for col in range(start, stop))
             end = stop
-    return out, p
+    return result, pos
 
 
 def _periodic(indices: Sequence[int], rows: int, cols: int):
-    """Return (period_rows, period_cols, tile_bits, exception_positions)."""
+    """Find the cheapest exact residue-tile rule and its exception positions."""
     size = rows * cols
     membership = bytearray(size)
-    for i in indices:
-        membership[i] = 1
+    for index in indices:
+        membership[index] = 1
     best = None
-    for pr in _PERIODS:
-        if pr > rows:
+    for period_rows in _PERIODS:
+        if period_rows > rows:
             continue
-        for pc in _PERIODS:
-            if pc > cols:
+        for period_cols in _PERIODS:
+            if period_cols > cols:
                 continue
-            tile_n = pr * pc
-            ones = [0] * tile_n
-            totals = [0] * tile_n
-            for r in range(rows):
-                base = r * cols
-                rr = (r % pr) * pc
-                for c in range(cols):
-                    k = rr + (c % pc)
+            tile_size = period_rows * period_cols
+            ones = [0] * tile_size
+            totals = [0] * tile_size
+            for row in range(rows):
+                base = row * cols
+                tile_row = (row % period_rows) * period_cols
+                for col in range(cols):
+                    k = tile_row + col % period_cols
                     totals[k] += 1
-                    ones[k] += membership[base + c]
-            tile = [ones[k] * 2 >= totals[k] for k in range(tile_n)]
+                    ones[k] += membership[base + col]
+            tile = [ones[k] * 2 >= totals[k] for k in range(tile_size)]
             exceptions = []
-            for r in range(rows):
-                base = r * cols
-                rr = (r % pr) * pc
-                for c in range(cols):
-                    i = base + c
-                    if tile[rr + (c % pc)] != bool(membership[i]):
-                        exceptions.append(i)
+            for row in range(rows):
+                base = row * cols
+                tile_row = (row % period_rows) * period_cols
+                for col in range(cols):
+                    index = base + col
+                    if tile[tile_row + col % period_cols] != bool(membership[index]):
+                        exceptions.append(index)
             tile_bytes = _pack_bits(tile)
-            exc_bytes = _uv(len(exceptions)) + _sparse(exceptions)
-            payload = _uv(pr) + _uv(pc) + tile_bytes + exc_bytes
-            if best is None or len(payload) < len(best[0]):
-                best = (payload, pr, pc, tuple(tile), exceptions)
+            exception_bytes = _uv(len(exceptions)) + _sparse(exceptions)
+            payload_size = (len(_uv(period_rows)) + len(_uv(period_cols)) +
+                            len(tile_bytes) + len(exception_bytes))
+            candidate = (payload_size, period_rows, period_cols,
+                         tuple(tile), exceptions)
+            if best is None or candidate[0] < best[0]:
+                best = candidate
     return best
 
 
 def _encode_positions(indices: Sequence[int], rows: int, cols: int,
-                       rule_ids: dict[tuple[int, int, bytes], int],
-                       rules: list[tuple[int, int, bytes]]) -> bytes:
+                      rule_ids: dict[tuple[int, int, bytes], int],
+                      rules: list[tuple[int, int, bytes]]) -> bytes:
+    """Choose the cheapest exact positional representation."""
     size = rows * cols
-    n = len(indices)
-    candidates: list[tuple[int, bytes]] = []
-    sparse = _uv(n) + _sparse(indices)
-    candidates.append((len(sparse) + 1, b"\x01" + sparse))
-    run_data = _runs(indices, rows, cols)
-    candidates.append((len(run_data) + 1, b"\x02" + run_data))
+    count = len(indices)
+    candidates: list[tuple[int, int, bytes, object]] = []
+
+    sparse_payload = _uv(count) + _sparse(indices)
+    candidates.append((1 + len(sparse_payload), 1,
+                       b"\x01" + sparse_payload, None))
+
+    run_payload = _runs(indices, rows, cols)
+    candidates.append((1 + len(run_payload), 2,
+                       b"\x02" + run_payload, None))
+
     bitmap = bytearray(size)
-    for i in indices:
-        bitmap[i] = 1
-    bitmap_data = _pack_bits([bool(x) for x in bitmap])
-    candidates.append((len(bitmap_data) + 1, b"\x03" + bitmap_data))
+    for index in indices:
+        bitmap[index] = 1
+    bitmap_payload = _pack_bits([bool(x) for x in bitmap])
+    candidates.append((1 + len(bitmap_payload), 3,
+                       b"\x03" + bitmap_payload, None))
 
     periodic = _periodic(indices, rows, cols)
     if periodic is not None:
         _, pr, pc, tile, exceptions = periodic
-        tile_data = _pack_bits(tile)
-        key = (pr, pc, tile_data)
-        # Rule reference plus exception list. Dictionary cost is accounted
-        # once below; this local estimate deliberately includes a new rule.
-        rule_id = rule_ids.get(key)
-        new_rule_cost = 0 if rule_id is not None else (
-            len(_uv(pr)) + len(_uv(pc)) + len(tile_data) + 2)
-        ref_cost = len(_uv(rule_id if rule_id is not None else len(rules)))
-        exc = _uv(len(exceptions)) + _sparse(exceptions)
-        periodic_record = b"\x04" + _uv(rule_id if rule_id is not None else len(rules)) + exc
-        candidates.append((1 + ref_cost + len(exc) + new_rule_cost, periodic_record))
-    kind, record = min(candidates, key=lambda item: item[0])
-    if kind == 4:
-        periodic = _periodic(indices, rows, cols)
-        _, pr, pc, tile, _ = periodic
-        tile_data = _pack_bits(tile)
-        key = (pr, pc, tile_data)
+        tile_bytes = _pack_bits(tile)
+        key = (pr, pc, tile_bytes)
+        existing_id = rule_ids.get(key)
+        proposed_id = existing_id if existing_id is not None else len(rules)
+        exception_payload = _uv(len(exceptions)) + _sparse(exceptions)
+        rule_definition_cost = 0
+        if existing_id is None:
+            rule_definition_cost = (len(_uv(pr)) + len(_uv(pc)) +
+                                    len(_uv(len(tile_bytes))) + len(tile_bytes))
+        record = b"\x04" + _uv(proposed_id) + exception_payload
+        total_cost = 1 + len(record) + rule_definition_cost
+        candidates.append((total_cost, 4, record, (key, exceptions)))
+
+    _, selected_kind, selected_record, selected_data = min(
+        candidates, key=lambda item: item[0])
+    if selected_kind == 4:
+        key, exceptions = selected_data
         if key not in rule_ids:
             rule_ids[key] = len(rules)
             rules.append(key)
-        rid = rule_ids[key]
-        # Rebuild with the final dictionary ID.
-        _, _, _, _, exceptions = periodic
-        record = b"\x04" + _uv(rid) + _uv(len(exceptions)) + _sparse(exceptions)
-    return record
+        rule_id = rule_ids[key]
+        selected_record = (b"\x04" + _uv(rule_id) + _uv(len(exceptions)) +
+                           _sparse(exceptions))
+    return selected_record
 
 
 def encode_tensor(values: Sequence[int], rows: int, cols: int,
                   metadata: bytes = b"") -> bytes:
-    """Encode a row-major signed-int64 tensor; only observed symbols get tables.
+    """Encode row-major signed-int64 symbols; create tables only for observed values.
 
-    metadata is opaque, losslessly preserved (e.g. reversible quantizer/scales).
+    The symbol tables are positional sets. A table's symbol identifies the
+    integer; its positions do not store that integer again. metadata is opaque
+    and preserved byte-for-byte for reversible scales/format descriptors.
     """
     if rows <= 0 or cols <= 0 or len(values) != rows * cols:
         raise ValueError("shape does not match values")
     buckets: dict[int, list[int]] = {}
-    for pos, value in enumerate(values):
+    for position, value in enumerate(values):
         if isinstance(value, bool) or not isinstance(value, int):
             raise TypeError("encode_tensor accepts integer symbols only")
         _zigzag(value)
-        buckets.setdefault(value, []).append(pos)
+        buckets.setdefault(value, []).append(position)
 
     rule_ids: dict[tuple[int, int, bytes], int] = {}
     rules: list[tuple[int, int, bytes]] = []
     records = []
     for symbol in sorted(buckets):
-        records.append((symbol, _encode_positions(
-            buckets[symbol], rows, cols, rule_ids, rules)))
+        record = _encode_positions(buckets[symbol], rows, cols, rule_ids, rules)
+        records.append((symbol, record))
 
     out = bytearray(MAGIC)
     out += struct.pack("<HII", VERSION, rows, cols)
     out += _uv(len(metadata)) + metadata
     out += _uv(len(rules))
-    for pr, pc, tile in rules:
-        out += _uv(pr) + _uv(pc) + _uv(len(tile)) + tile
+    for period_rows, period_cols, tile_bytes in rules:
+        out += (_uv(period_rows) + _uv(period_cols) +
+                _uv(len(tile_bytes)) + tile_bytes)
     out += _uv(len(records))
     for symbol, record in records:
         out += _uv(_zigzag(symbol)) + _uv(len(record)) + record
@@ -252,6 +264,7 @@ def encode_tensor(values: Sequence[int], rows: int, cols: int,
 
 
 def decode_tensor(blob: bytes) -> tuple[list[int], int, int, bytes]:
+    """Decode a positional tensor and reject overlaps, gaps, and malformed data."""
     buf = memoryview(blob)
     if len(buf) < 18 or bytes(buf[:8]) != MAGIC:
         raise ValueError("invalid MORPH positional header")
@@ -259,80 +272,88 @@ def decode_tensor(blob: bytes) -> tuple[list[int], int, int, bytes]:
     if version != VERSION or rows == 0 or cols == 0:
         raise ValueError("unsupported version or invalid shape")
     size = rows * cols
-    p = 18
-    meta_len, p = _read_uv(buf, p)
-    if p + meta_len > len(buf):
+    pos = 18
+    metadata_len, pos = _read_uv(buf, pos)
+    if pos + metadata_len > len(buf):
         raise ValueError("truncated metadata")
-    metadata = bytes(buf[p:p + meta_len])
-    p += meta_len
-    rule_count, p = _read_uv(buf, p)
+    metadata = bytes(buf[pos:pos + metadata_len])
+    pos += metadata_len
+
+    rule_count, pos = _read_uv(buf, pos)
     rules = []
     for _ in range(rule_count):
-        pr, p = _read_uv(buf, p)
-        pc, p = _read_uv(buf, p)
-        n, p = _read_uv(buf, p)
+        pr, pos = _read_uv(buf, pos)
+        pc, pos = _read_uv(buf, pos)
+        tile_len, pos = _read_uv(buf, pos)
         if pr not in _PERIODS or pc not in _PERIODS or pr > rows or pc > cols:
-            raise ValueError("invalid positional rule")
-        if n != (pr * pc + 7) // 8 or p + n > len(buf):
-            raise ValueError("invalid rule bitmap length")
-        tile = _unpack_bits(buf[p:p+n], pr * pc)
+            raise ValueError("invalid positional rule dimensions")
+        if tile_len != (pr * pc + 7) // 8 or pos + tile_len > len(buf):
+            raise ValueError("invalid positional rule bitmap")
+        tile = _unpack_bits(buf[pos:pos + tile_len], pr * pc)
         rules.append((pr, pc, tile))
-        p += n
-    table_count, p = _read_uv(buf, p)
+        pos += tile_len
+
+    table_count, pos = _read_uv(buf, pos)
     output = [None] * size
+    previous_symbol = None
     for _ in range(table_count):
-        zz, p = _read_uv(buf, p)
-        symbol = _unzigzag(zz)
-        rec_len, p = _read_uv(buf, p)
-        if p + rec_len > len(buf):
+        encoded_symbol, pos = _read_uv(buf, pos)
+        symbol = _unzigzag(encoded_symbol)
+        if previous_symbol is not None and symbol <= previous_symbol:
+            raise ValueError("symbol tables are not strictly ordered")
+        previous_symbol = symbol
+        record_len, pos = _read_uv(buf, pos)
+        if record_len == 0 or pos + record_len > len(buf):
             raise ValueError("truncated positional table")
-        rec = buf[p:p+rec_len]
-        p += rec_len
-        if not rec:
-            raise ValueError("empty positional record")
-        kind, q = rec[0], 1
+        record = buf[pos:pos + record_len]
+        pos += record_len
+        kind, cursor = record[0], 1
+
         if kind == 1:
-            count, q = _read_uv(rec, q)
-            positions, q = _decode_sparse(rec, q, count, size)
+            count, cursor = _read_uv(record, cursor)
+            positions, cursor = _decode_sparse(record, cursor, count, size)
         elif kind == 2:
-            positions, q = _decode_runs(rec, q, rows, cols)
+            positions, cursor = _decode_runs(record, cursor, rows, cols)
         elif kind == 3:
-            n = (size + 7) // 8
-            if q + n > len(rec):
+            bitmap_len = (size + 7) // 8
+            if cursor + bitmap_len > len(record):
                 raise ValueError("truncated positional bitmap")
-            bits = _unpack_bits(rec[q:q+n], size)
+            bits = _unpack_bits(record[cursor:cursor + bitmap_len], size)
             positions = [i for i, bit in enumerate(bits) if bit]
-            q += n
+            cursor += bitmap_len
         elif kind == 4:
-            rid, q = _read_uv(rec, q)
-            if rid >= len(rules):
-                raise ValueError("unknown positional rule")
-            count, q = _read_uv(rec, q)
-            exceptions, q = _decode_sparse(rec, q, count, size)
-            pr, pc, tile = rules[rid]
+            rule_id, cursor = _read_uv(record, cursor)
+            if rule_id >= len(rules):
+                raise ValueError("unknown positional equation")
+            exception_count, cursor = _read_uv(record, cursor)
+            exceptions, cursor = _decode_sparse(record, cursor, exception_count, size)
+            period_rows, period_cols, tile = rules[rule_id]
             flips = set(exceptions)
             positions = []
-            for r in range(rows):
-                rr = (r % pr) * pc
-                for c in range(cols):
-                    i = r * cols + c
-                    if tile[rr + c % pc] ^ (i in flips):
-                        positions.append(i)
+            for row in range(rows):
+                tile_row = (row % period_rows) * period_cols
+                for col in range(cols):
+                    index = row * cols + col
+                    predicted = tile[tile_row + col % period_cols]
+                    if predicted ^ (index in flips):
+                        positions.append(index)
         else:
             raise ValueError("unknown positional record type")
-        if q != len(rec):
-            raise ValueError("trailing positional record bytes")
-        for i in positions:
-            if output[i] is not None:
-                raise ValueError("overlapping symbol membership")
-            output[i] = symbol
-    if p != len(buf):
+
+        if cursor != len(record):
+            raise ValueError("trailing positional table bytes")
+        for index in positions:
+            if output[index] is not None:
+                raise ValueError("overlapping symbol memberships")
+            output[index] = symbol
+
+    if pos != len(buf):
         raise ValueError("trailing tensor bytes")
     if any(value is None for value in output):
         raise ValueError("positional tables do not cover tensor")
-    return [int(v) for v in output], rows, cols, metadata
+    return [int(value) for value in output], rows, cols, metadata
 
 
 def native_integer_size(values: Sequence[int], metadata: bytes = b"") -> int:
-    """Reference size for signed-int64 values plus metadata."""
+    """Uncompressed signed-int64 reference size, including opaque metadata."""
     return 8 * len(values) + len(metadata)
