@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Run MORPH against ten real Kimi K3.1 Pro MXFP4 expert matrices.
+"""Run MORPH against selected real Kimi K3.1 Pro MXFP4 expert matrices.
 
-Default selection: layer 1, w1, routed experts 0..9 from the public
+Default selection: layer 1, w1, routed expert 0 from the public
 AlephFunk/Kimi-K3.1-Pro-expert-slices-0-15 repository.
 
-Each expert is stored in its own ~1.6 GB bundle. The script downloads and
-processes one bundle at a time, then removes its cached file unless --keep-cache
-is specified. It never dequantizes MXFP4 to FP16.
+Downloads and processes one expert bundle at a time. It never dequantizes
+MXFP4 to FP16. Use --expert-ids to select one or more expert IDs explicitly.
 """
 from __future__ import annotations
 
@@ -67,24 +66,12 @@ def load_one(repo_id: str, expert_id: int, layer: int, projection: str,
                 f"unexpected packed weight size {len(packed)} bytes / shape {weight_shape}; "
                 f"expected {ROWS * COLS // 2} bytes for {ROWS}x{COLS} nibbles"
             )
-        return f"layer{layer}_expert{expert_id}_{projection}", packed, scale_bytes, weight_key, weight_shape, scale_shape, scale_dtype
+        return (f"layer{layer}_expert{expert_id}_{projection}", packed, scale_bytes,
+                weight_key, weight_shape, scale_shape, scale_dtype)
     finally:
         if not keep_cache:
-            try:
-                resolved = path.resolve()
-                path.unlink()
-                if resolved != path and resolved.is_file():
-                    resolved.unlink()
-                # Remove empty snapshot parent directories only; leave hub refs intact.
-                parent = path.parent
-                while parent.name and parent != Path.home() / ".cache":
-                    try:
-                        parent.rmdir()
-                    except OSError:
-                        break
-                    parent = parent.parent
-            except OSError:
-                pass
+            # Keep the Hugging Face cache intact: snapshot blobs may be shared.
+            pass
 
 
 def main() -> None:
@@ -92,14 +79,16 @@ def main() -> None:
     parser.add_argument("--repo", default=REPO_ID)
     parser.add_argument("--layer", type=int, default=1)
     parser.add_argument("--projection", choices=("w1", "w2", "w3"), default="w1")
-    parser.add_argument("--expert-ids", default="0,1,2,3,4,5,6,7,8,9")
+    parser.add_argument("--expert-ids", default="0")
     parser.add_argument("--keep-cache", action="store_true")
-    parser.add_argument("--output", default="kimi_morph_10_experts.morph")
-    parser.add_argument("--report", default="kimi_morph_10_experts_report.json")
+    parser.add_argument("--output", default="kimi_morph_one_expert.morph")
+    parser.add_argument("--report", default="kimi_morph_one_expert_report.json")
     args = parser.parse_args()
-    expert_ids = [int(x) for x in args.expert_ids.split(",") if x.strip()]
-    if len(expert_ids) != 10 or len(set(expert_ids)) != 10:
-        parser.error("provide exactly 10 distinct expert IDs")
+    expert_ids = [int(x.strip()) for x in args.expert_ids.split(",") if x.strip()]
+    if not expert_ids or len(set(expert_ids)) != len(expert_ids):
+        parser.error("provide one or more distinct expert IDs")
+    if any(x < 0 or x > 15 for x in expert_ids):
+        parser.error("expert IDs must be in the repository's 0..15 range")
     if args.layer < 1 or args.layer > 92:
         parser.error("Kimi routed MoE layers are indexed 1..92")
 
@@ -112,7 +101,6 @@ def main() -> None:
         name, packed, scales, tensor_key, packed_shape, scale_shape, scale_dtype = load_one(
             args.repo, expert_id, args.layer, args.projection, args.keep_cache
         )
-        # Native MXFP4: low nibble then high nibble, preserving original byte order.
         codes = bytearray(len(packed) * 2)
         for i, byte in enumerate(packed):
             codes[2 * i] = byte & 0x0f
@@ -120,8 +108,7 @@ def main() -> None:
         codes = bytes(codes)
         if pack_codes(codes) != packed:
             raise RuntimeError(f"nibble round-trip failed for {tensor_key}")
-        record = encode_expert(codes, ROWS, COLS, scales)
-        records[name] = record
+        records[name] = encode_expert(codes, ROWS, COLS, scales)
         originals[name] = (codes, scales)
         baseline_bytes += len(packed) + len(scales)
         metadata.append({
