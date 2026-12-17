@@ -132,12 +132,19 @@ def _decode_runs(buf: memoryview, pos: int, rows: int, cols: int):
 
 
 def _periodic(indices: Sequence[int], rows: int, cols: int):
-    """Find the cheapest exact residue-tile rule and its exception positions."""
+    """Find an exact periodic rule without scanning the full matrix per period.
+
+    Candidate tiles are inferred from at most 2048 evenly spaced samples.
+    Only the two best estimated candidates receive a full exact exception scan.
+    """
     size = rows * cols
     membership = bytearray(size)
     for index in indices:
         membership[index] = 1
-    best = None
+
+    sample_count = min(size, 2048)
+    sample = [(k * size) // sample_count for k in range(sample_count)]
+    candidates = []
     for period_rows in _PERIODS:
         if period_rows > rows:
             continue
@@ -147,30 +154,46 @@ def _periodic(indices: Sequence[int], rows: int, cols: int):
             tile_size = period_rows * period_cols
             ones = [0] * tile_size
             totals = [0] * tile_size
-            for row in range(rows):
-                base = row * cols
-                tile_row = (row % period_rows) * period_cols
-                for col in range(cols):
-                    k = tile_row + col % period_cols
-                    totals[k] += 1
-                    ones[k] += membership[base + col]
+            for index in sample:
+                row, col = divmod(index, cols)
+                k = (row % period_rows) * period_cols + col % period_cols
+                totals[k] += 1
+                ones[k] += membership[index]
             tile = [ones[k] * 2 >= totals[k] for k in range(tile_size)]
-            exceptions = []
-            for row in range(rows):
-                base = row * cols
-                tile_row = (row % period_rows) * period_cols
-                for col in range(cols):
-                    index = base + col
-                    if tile[tile_row + col % period_cols] != bool(membership[index]):
-                        exceptions.append(index)
+            misses = 0
+            for index in sample:
+                row, col = divmod(index, cols)
+                predicted = tile[(row % period_rows) * period_cols +
+                                 col % period_cols]
+                misses += predicted != bool(membership[index])
             tile_bytes = _pack_bits(tile)
-            exception_bytes = _uv(len(exceptions)) + _sparse(exceptions)
-            payload_size = (len(_uv(period_rows)) + len(_uv(period_cols)) +
-                            len(tile_bytes) + len(exception_bytes))
-            candidate = (payload_size, period_rows, period_cols,
-                         tuple(tile), exceptions)
-            if best is None or candidate[0] < best[0]:
-                best = candidate
+            # Estimate exception cost using the sampled mismatch rate. This
+            # rejects random/low-density classes before expensive full scans.
+            estimated_exceptions = (misses * size + sample_count - 1) // sample_count
+            estimate = (len(_uv(period_rows)) + len(_uv(period_cols)) +
+                        len(tile_bytes) + len(_uv(estimated_exceptions)) +
+                        estimated_exceptions * 2)
+            candidates.append((estimate, period_rows, period_cols, tile))
+
+    best = None
+    for _, period_rows, period_cols, tile in sorted(candidates)[:2]:
+        exceptions = []
+        for row in range(rows):
+            base = row * cols
+            tile_row = (row % period_rows) * period_cols
+            for col in range(cols):
+                index = base + col
+                predicted = tile[tile_row + col % period_cols]
+                if predicted != bool(membership[index]):
+                    exceptions.append(index)
+        tile_bytes = _pack_bits(tile)
+        exception_bytes = _uv(len(exceptions)) + _sparse(exceptions)
+        payload_size = (len(_uv(period_rows)) + len(_uv(period_cols)) +
+                        len(tile_bytes) + len(exception_bytes))
+        candidate = (payload_size, period_rows, period_cols,
+                     tuple(tile), exceptions)
+        if best is None or candidate[0] < best[0]:
+            best = candidate
     return best
 
 
