@@ -92,8 +92,20 @@ python3 runtime.py                                       # greedy smoke (needs t
 
 ## Base engine: llama.cpp
 
-llama.cpp is the base engine. `llama.cpp/` in this repo is our fork, patched
-(see `llama.cpp/MORPH_PATCH.md`) for `Qwen3_5MoeForCausalLM` support
-(GDN `linear_attn.*` tensors, hybrid layer types, mrope/partial RoPE).
-The MORPH lossless pack is a *storage* format; for llama.cpp inference the
-checkpoint converts through the standard GGUF path.
+llama.cpp is the base engine. Verified: **upstream master already supports
+`Qwen3_5MoeForCausalLM` end-to-end** (converter registration
+`conversion/qwen.py:887`, runtime graph `src/models/qwen35moe.cpp`, arch
+`qwen35moe` — including the GDN `linear_attn.*` tensors, hybrid layer
+pattern, interleaved MRoPE, MoE + shared expert, tied embeddings). So the
+known-working baseline is: stock `convert_hf_to_gguf.py` → stock
+`llama-cli`.
+
+`llama.cpp/` in this repo is our fork (upstream master + MORPH delta — see
+`llama.cpp/MORPH_PATCH.md`): the fork adds `tools_morph/morph_to_safetensors.py`,
+which regenerates the HF model directory **purely from the MORPH lossless
+pack**, making the pack the single source of truth:
+
+checkpoint → `lossless.pack` → HF dir (from pack alone) → stock GGUF
+converter → `llama-cli`. Phase 2 (native in-engine MORPH tables: a
+`GGML_TYPE_MORPH` type + decode-at-load hook, then fused kernels) is
+outlined in `llama.cpp/MORPH_PATCH.md`.
