@@ -431,3 +431,58 @@ if __name__ == "__main__":
         )
         assert stats["exact"]
     print("codec OK")
+
+
+# --------------------------------------------------------- MXFP3 codec ----
+# 3-bit tier: same per-code-table machinery at width 3. Sensitivity/MILP
+# picks 3 vs 4 bits per tensor; smallest form factor wins when the tensor
+# tolerates the coarser grid (rel err ~0.26 vs ~0.17 for 4-bit).
+METHOD_RAW3 = 4
+
+
+def encode_tensor3(w: np.ndarray, cfg: dict | None = None) -> dict:
+    """3-bit variant of encode_tensor: codes packed 8-per-3-bytes + E8M0."""
+    from morph_common import quantize_mxfp3
+
+    cfg = cfg or {}
+    codes, scales_exp = quantize_mxfp3(w)
+    n = codes.size
+    raw3_cost = (n * 3 + 7) // 8
+    raw4_buf = None
+    raw3_buf = packed3_encode(codes)
+    scales_raw = scales_exp.astype(np.int8).tobytes()
+    scales_rle = rle_bytes_encode(scales_raw)
+    if len(scales_rle) < len(scales_raw):
+        scales_buf, scales_meth, sbytes = scales_rle, 1, len(scales_rle)
+    else:
+        scales_buf, scales_meth, sbytes = scales_raw, 0, len(scales_raw)
+    return {
+        "shape": list(w.shape),
+        "n": n,
+        "ncols": w.shape[1] if w.ndim == 2 else w.size,
+        "bits": 3,
+        "per_code": [],
+        "raw3_buf": raw3_buf,
+        "raw4_buf": None,
+        "scales_buf": scales_buf,
+        "scales_meth": scales_meth,
+    }
+
+
+def decode_tensor3_codes(enc: dict) -> np.ndarray:
+    from morph_common import packed3_decode
+
+    return packed3_decode(enc["raw3_buf"], enc["n"])
+
+
+def decode_tensor3_weights(enc: dict) -> np.ndarray:
+    from morph_common import dequantize_mxfp3
+
+    codes = decode_tensor3_codes(enc)
+    if enc["scales_meth"] == 1:
+        scales_raw = rle_bytes_decode(enc["scales_buf"])
+    else:
+        scales_raw = enc["scales_buf"]
+    scales = np.frombuffer(scales_raw, dtype=np.int8).astype(np.int64)
+    w = dequantize_mxfp3(codes, scales)
+    return w.reshape(enc["shape"])

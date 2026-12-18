@@ -400,19 +400,25 @@ class Engine:
     def _lm_logits(self, sel: np.ndarray) -> np.ndarray:
         """Compute logits rows against the tied embedding in chunks.
 
-        Streams the embedding from safetensors slice by slice to bound RAM
-        (chunk of rows at a time), computing sel @ E_chunk^T.
+        Works with TensorStore (safetensors slice) or BundleStore (decode
+        the coded embedding chunk by chunk — no raw matrix anywhere).
         """
-        import torch
-
-        sl = self.store.handles[self.embed_key].get_slice(self.embed_key)
         N = self.store.shape(self.embed_key)[0]
         out = np.empty((sel.shape[0], N), dtype=np.float32)
         step = 8192
-        for start in range(0, N, step):
-            end = min(start + step, N)
-            chunk = sl[start:end].to(torch.float32).numpy()  # [chunk, H]
-            out[:, start:end] = sel @ chunk.T
+        if hasattr(self.store, "handles"):
+            import torch
+
+            sl = self.store.handles[self.embed_key].get_slice(self.embed_key)
+            for start in range(0, N, step):
+                end = min(start + step, N)
+                chunk = sl[start:end].to(torch.float32).numpy()  # [chunk, H]
+                out[:, start:end] = sel @ chunk.T
+        else:
+            for start in range(0, N, step):
+                end = min(start + step, N)
+                chunk = self.store.get_rows(self.embed_key, list(range(start, end)))
+                out[:, start:end] = sel @ chunk.T
         return out
 
 

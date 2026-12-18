@@ -333,3 +333,80 @@ def save_json(path: str, obj):
 def load_json(path: str):
     with open(path) as fh:
         return json.load(fh)
+
+
+# ------------------------------------------------------------- MXFP3 tier ----
+# 3-bit codes with the same E8M0 per-32 block scales: 8 values, sign + 3
+# magnitude points {0, .5, 1, 2}. Finer near zero than {0,1,2,4}; max
+# magnitude 2 -> scale target amax/2.
+E2M1_SUB3 = np.array([0.0, 0.5, 1.0, 2.0, -0.0, -0.5, -1.0, -2.0], dtype=np.float64)
+_BOUNDS3 = np.array([0.25, 0.75, 1.5], dtype=np.float64)
+
+
+def quantize_mxfp3(w: np.ndarray, block: int = BLOCK) -> tuple[np.ndarray, np.ndarray]:
+    """Quantize to 3-bit codes (uint8 0..7) + E8M0 exponents per block."""
+    flat = np.ascontiguousarray(w, dtype=np.float64).ravel()
+    n = flat.size
+    pad = (-n) % block
+    if pad:
+        flat = np.concatenate([flat, np.zeros(pad)])
+    nblocks = flat.size // block
+    blocks = flat.reshape(nblocks, block)
+    amax = np.maximum(np.abs(blocks).max(axis=1), 1e-30)
+    exps = np.ceil(np.log2(amax / 2.0)).astype(np.int64)
+    exps = np.clip(exps, -127, 127)
+    scaled = blocks / (2.0 ** exps)[:, None]
+    scaled = np.clip(scaled, -2.0, 2.0)
+    a = np.abs(scaled)
+    idx = np.searchsorted(_BOUNDS3, a, side="left")
+    sign = (scaled < 0) & (a != 0)
+    codes = idx + sign.astype(np.int64) * 4
+    return codes.ravel().astype(np.uint8), exps
+
+
+def dequantize_mxfp3(codes: np.ndarray, scales_exp: np.ndarray, block: int = BLOCK) -> np.ndarray:
+    flat_codes = codes.ravel().astype(np.int64)
+    nblocks = flat_codes.size // block
+    vals = E2M1_SUB3[flat_codes[: nblocks * block]].reshape(nblocks, block)
+    out = (vals * (2.0 ** scales_exp.astype(np.float64))[:, None]).ravel()
+    return out
+
+
+# packed3: 8 codes per 3 bytes, vectorized bit-packing (MSB-first per group)
+def packed3_encode(codes: np.ndarray) -> bytes:
+    flat = codes.ravel().astype(np.uint8)
+    n = flat.size
+    ngroups = n // 8
+    tail = flat[ngroups * 8 :]
+    out = np.empty(ngroups * 3, dtype=np.uint8)
+    if ngroups:
+        g = flat[: ngroups * 8].reshape(ngroups, 8).astype(np.uint32)
+        v = (g[:, 0] << 21) | (g[:, 1] << 18) | (g[:, 2] << 15) | (g[:, 3] << 12) | (g[:, 4] << 9) | (g[:, 5] << 6) | (g[:, 6] << 3) | g[:, 7]
+        out[0::3] = (v >> 16) & 0xFF
+        out[1::3] = (v >> 8) & 0xFF
+        out[2::3] = v & 0xFF
+    buf = bytearray(out.tobytes())
+    if tail.size:
+        bw = BitWriter()
+        for c in tail.tolist():
+            bw.write_bits(int(c), 3)
+        buf += bw.finish()
+    return bytes(buf)
+
+
+def packed3_decode(buf: bytes, count: int) -> np.ndarray:
+    ngroups = count // 8
+    out = np.empty(ngroups * 8, dtype=np.uint8)
+    if ngroups:
+        arr = np.frombuffer(buf[: ngroups * 3], dtype=np.uint8).astype(np.uint32)
+        v = (arr[0::3] << 16) | (arr[1::3] << 8) | arr[2::3]
+        g = np.empty((ngroups, 8), dtype=np.uint8)
+        for j in range(8):
+            g[:, j] = (v >> (21 - 3 * j)) & 0x7
+        out = g.ravel()
+    tail_n = count - ngroups * 8
+    if tail_n:
+        br = BitReader(buf[ngroups * 3 :])
+        tail = [br.read_bits(3) for _ in range(tail_n)]
+        out = np.concatenate([out, np.array(tail, dtype=np.uint8)])
+    return out[:count]
