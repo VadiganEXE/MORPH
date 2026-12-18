@@ -1,66 +1,99 @@
-# MORPH v2 — Lossless MXFP4 Compression for Qwen3.5-2B-MoE
+# MORPH v2 — Lossless Bit-Plane Codec for Qwen3.5-2B-MoE (llama.cpp as base engine)
 
-Real-model MoE compression pipeline (no synthetic shortcuts): quantize routed
-experts to MXFP4 (E2M1 codes + E8M0 block scales), encode per-code coordinate
-tables T_k with MDL-pruned positional rules + exception lists, verify
-bit-exactness, and measure the actual model end-to-end.
+MORPH table-encodes **100% of a BF16 checkpoint with zero quantization**, proves
+the decode is **byte-exact against the original checkpoint**, and treats
+quantization as someone else's decision. llama.cpp is the base engine; MORPH's
+numpy runtime is a reference/verification path.
 
-**Target model:** `luvette/Qwen3.5-2B-MoE-A1.3B-abliterated`
-(24 layers; 18 GDN linear-attention + 6 full-attention; 32 experts/layer,
-top-12; hidden 2048; moe_inter 192; vocab 248320).
+Model: `luvette/Qwen3.5-2B-MoE-A1.3B-abliterated` — 2,672 BF16 tensors,
+3,776,331,392 bytes. Architecture (`Qwen3_5MoeForCausalLM`): 24 layers =
+18 GDN linear attention + 6 full attention; 32 experts top-12 (intermediate
+192); shared expert (intermediate 32); tied embeddings (vocab 248,320).
 
-## Results (this run)
+## Honest numbers (lossless, verified)
 
-| Stage | Result |
-|---|---|
-| Inventory | 3.776 GB total; routed experts 1.812 GB (48.0%); backbone 1.964 GB |
-| Codec | bit-exact on all 5592 compressed projections; expert bytes → 26.6% (RAW4 path) |
-| MILP allocation | 32%/40%/50% tiers → 712/628/524 of 768 experts compressed (≥2 BF16/layer) |
-| Bundles | 446.2 / 393.5 / 328.2 MB, every projection verified bit-exact |
-| Runtime engine | validated vs transformers: max logit diff 4.3e-7, greedy ids identical |
-| Real-model decode | 0.21 tok/s CPU (fp32, streaming), peak RSS 3.3 GB |
+| Family | BF16 bytes | Packed bytes | Ratio |
+|---|---:|---:|---:|
+| routed experts | 1,811,939,328 | 1,333,555,074 | 0.736 |
+| embeddings (tied lm_head) | 1,017,118,720 | 758,982,947 | 0.746 |
+| GDN linear attention | 758,224,512 | 566,547,327 | 0.747 |
+| softmax attention | 176,166,912 | 132,143,815 | 0.750 |
+| shared expert | 9,535,488 | 2,448 | 0.0003 |
+| router gate | 3,145,728 | 2,250,141 | 0.715 |
+| norms | 200,704 | 135,099 | 0.673 |
+| **TOTAL** | **3,776,331,392** | **2,793,616,851** | **0.7398** |
 
-Budget note: a 25% routed-byte budget is infeasible in Phase 1 — full MXFP4
-compression of every expert is already 26.6% and ≥2 kept experts/layer puts
-the floor at ~31%. Tiers are 32/40/50%.
+- **2,672/2,672 tensors decode byte-exact** vs the original BF16 checkpoint
+  (`verify.json`, full streaming sweep).
+- 26.0% lossless reduction. That is the honest lossless floor for trained
+  BF16 weights: mantissa bit-planes are near-random; sign/exponent planes and
+  structure compress well.
+- The shared expert packs to 2,448 bytes from 9.5 MB because this is an
+  *abliterated* model — the shared expert is (near-)constant.
+- **Nothing here is <1 GB, and lossless encoding never will be.** Sub-1 GB
+  footprints require quantization — which this tool no longer performs.
+
+## Terminology (fixed)
+
+- **Lossless** means: decoded bytes == original BF16 checkpoint bytes. Nothing
+  else. The pre-rework README called MXFP4 "lossless" — that was wrong
+  (bit-exact decode of an *already-quantized* tensor is not lossless
+  compression of the checkpoint). The legacy MXFP4/MXFP3 machinery still exists
+  but is **explicitly lossy, experimental, and off by default**
+  (`experimental_quant` in `config.yaml`).
+
+## Codec (`codec_lossless.py`)
+
+Every BF16 weight is split into **16 one-bit coordinate planes** — each weight
+occupies exactly 1 bit per plane (the literal "every weight is one bit"
+layering). Per plane the best of {zstd, raw}; per tensor the best of
+{bit-plane split, whole-tensor zstd, raw} — so output is never meaningfully
+bigger than input. Tensors > 192 MiB are stored as **segments** (~96 MiB each)
+so decode RAM stays bounded for any tensor size.
+
+Record strategies: `0` RAW, `1` ZSTD-whole, `2` PLANES (16 × method+len +
+payloads), `3` SEGMENTS (list of self-contained sub-records).
 
 ## Modules
 
-- `morph_common.py` — MXFP4 E2M1/E8M0 quantization (round-to-nearest via
-  midpoint boundaries), streaming safetensors access (torch backend, bf16→
-  fp32 rows on demand), vectorized varints.
-- `code_tables.py` — per-code tables T_k (partition of coordinates),
-  MDL-pruned rules (1D strides, 2D grids, row/col spans, modulo), exception
-  lists, sparse varint deltas / indicator RLE / dense RAW4 fallback,
-  E8M0 scales with byte-RLE, bit-exact verification.
-- `inventory.py` — streaming byte census per category.
-- `sensitivity.py` — per-(layer, expert) quantization-error proxy over all
-  768 experts.
-- `allocator.py` — scipy MILP (HiGHS): byte budget + ≥k BF16 experts/layer,
-  minimizing compressed sensitivity (keep the most sensitive in BF16).
-- `packer.py` — bundle builder (zlib-free zip of serialized encodings),
-  decode-verify of every projection.
-- `router_tune.py` — optional RFT: per-layer router logit distillation.
-- `runtime.py` — faithful fp32 CPU engine: gated full attention (per-head
-  q/gate split, partial RoPE with duplicated-halves cos), GDN gated delta
-  rule (silu conv, l2norm q/k, decay/beta recurrence), MoE top-12 softmax
-  router + shared expert; embedding/logits streamed row-wise.
-- `benchmark.py` — tok/s, RSS, PPL, greedy agreement per tier.
+| File | Role |
+|---|---|
+| `codec_lossless.py` | the codec: encode/decode/verify + `LosslessStore` runtime |
+| `inventory.py` | 7-family byte inventory of the checkpoint (torch-free) |
+| `benchmark.py` | default: honest lossless report; `legacy`: old lossy path |
+| `runtime.py` | numpy reference engine; **default weights=`lossless`** (fast chunked decode + LRU cache, segment-aware, torch-free) |
+| `morph_common.py` | shared loaders + legacy MXFP4/MXFP3 bit utilities |
+| `code_tables.py`, `allocator.py`, `sensitivity.py`, `packer.py`, `router_tune.py`, `bucketed_kernel.py`, `bundle_store.py` | legacy **lossy** MXFP4 experiments — kept, off by default |
+| `scripts/` | download / validation helpers |
 
 ## Usage
 
 ```bash
-python3 morph/inventory.py     # byte census -> morph_out/inventory.json
-python3 morph/sensitivity.py    # 768 expert scores
-python3 morph/allocator.py     # MILP tiers -> morph_out/allocation.json
-python3 morph/packer.py        # bundles + bit-exact verify -> download/
-python3 morph/router_tune.py   # optional RFT
-python3 morph/benchmark.py     # engine benchmarks per tier
-python3 morph/runtime.py       # sanity: greedy decode on the real model
+pip install zstandard          # only hard dependency (numpy assumed)
+
+python3 codec_lossless.py <model_dir> <pack_dir> write    # encode all 2672 tensors
+python3 codec_lossless.py <model_dir> <pack_dir> verify    # full byte-exact sweep
+python3 benchmark.py                                     # honest family/verify report
+python3 runtime.py                                       # greedy smoke (needs transformers)
 ```
 
-Validation harness: `scripts/validate_runtime.py` (tiny random-weight
-checkpoint of the same architecture, compared against transformers).
+## Audit of the pre-rework commits (`5bd1392`, `f97f9aa`)
 
-Requires: torch (CPU), transformers ≥ 5.27 (qwen3_5_moe), safetensors,
-scipy, numpy, pyyaml.
+- `5bd1392`: routed experts (48.0% of bytes) through the **lossy** MXFP4/RAW4
+  codec; **52.0% left raw**. Fast bucketed kernel orphaned; README titled the
+  path "Lossless MXFP4". It was not lossless (bit-exact only vs the
+  already-quantized tensors).
+- `f97f9aa` ("Phase 2"): whole-model coverage but at **3-bit/4-bit codebooks
+  (MXFP3/MXFP4)** → 0.816 GB (21.6%). This is the "3 bit" build: full
+  coverage, but quantized — "bit-exact" still meant exact reconstruction of
+  the coded values, not of the BF16 checkpoint.
+- This commit replaces both phases: **no quantization anywhere**, 100%
+  coverage, byte-exactness against the original BF16 checkpoint.
+
+## Base engine: llama.cpp
+
+llama.cpp is the base engine. `llama.cpp/` in this repo is our fork, patched
+(see `llama.cpp/MORPH_PATCH.md`) for `Qwen3_5MoeForCausalLM` support
+(GDN `linear_attn.*` tensors, hybrid layer types, mrope/partial RoPE).
+The MORPH lossless pack is a *storage* format; for llama.cpp inference the
+checkpoint converts through the standard GGUF path.

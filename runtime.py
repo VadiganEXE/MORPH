@@ -118,10 +118,22 @@ class Rope:
 
 
 class Engine:
-    def __init__(self, model_dir: str, bundle=None, cache_layers=1, topk=None):
-        from morph_common import TensorStore
-
-        self.store = TensorStore(model_dir)
+    def __init__(self, model_dir: str, bundle=None, cache_layers=1, topk=None,
+                 weights: str = "lossless",
+                 pack_dir: str = "/home/z/my-project/morph_out/lossless"):
+        """weights:
+          'lossless'    (DEFAULT, torch-free) exact BF16 weights decoded from
+                        the bit-plane lossless.pack via the fast chunked kernel
+          'raw'         original safetensors via TensorStore (requires torch)
+          bundle!=None  legacy lossy MXFP4 path (requires torch); pass
+                        weights='raw' explicitly to use it
+        """
+        if weights == "lossless":
+            from codec_lossless import LosslessStore
+            self.store = LosslessStore(pack_dir, model_dir)
+        else:
+            from morph_common import TensorStore
+            self.store = TensorStore(model_dir)
         self.P = "model.language_model" if any(
             k.startswith("model.language_model.") for k in self.store.keys
         ) else "model"

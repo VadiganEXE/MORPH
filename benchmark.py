@@ -222,5 +222,70 @@ def main():
         json.dump(results, f, indent=2)
 
 
+def run_lossless():
+    """Honest lossless-mode report (DEFAULT): byte-exactness, per-family
+    compressed-vs-BF16 bytes, fast-path decode throughput, RSS. No
+    quantization anywhere; legacy MXFP4 numbers are never blended in."""
+    import resource
+    from codec_lossless import LosslessPack, LosslessStore
+
+    cfg = load_config()
+    model_dir = cfg["model"]["path"]
+    pack_dir = cfg["codec"]["pack_dir"]
+
+    pack = LosslessPack(pack_dir, model_dir)
+    pack.load_index()
+    summary = json.load(open(os.path.join(pack_dir, "summary.json")))
+    verify = json.load(open(os.path.join(pack_dir, "verify.json")))
+
+    # fast-path decode throughput: representative tensors from each family,
+    # decoded fresh (no cache) through the same code the runtime uses
+    import random
+    random.seed(0)
+    sample = []
+    by_fam = {}
+    for k in pack.index:
+        by_fam.setdefault(pack.index[k]["family"], []).append(k)
+    for fam, keys in by_fam.items():
+        sample += random.sample(keys, min(len(keys), 8))
+    nbytes = sum(pack.index[k]["bf16_bytes"] for k in sample)
+    t0 = time.time()
+    for k in sample:
+        assert pack.exact_bytes(k) == pack.store.raw_bytes(k)
+    dt = time.time() - t0
+
+    report = {
+        "mode": "lossless",
+        "model": cfg["model"]["name"],
+        "verify": verify,
+        "total_bf16_bytes": summary["total_bf16_bytes"],
+        "total_packed_bytes": summary["total_packed_bytes"],
+        "ratio": summary["ratio"],
+        "families": summary["families"],
+        "decode_throughput_mbps": nbytes / dt / 1e6,
+        "decode_sample_tensors": len(sample),
+        "decode_sample_bytes": nbytes,
+        "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
+    }
+    save_json(os.path.join(DL, "benchmark_lossless.json"), report)
+
+    print("=" * 76)
+    print("MORPH lossless benchmark (no quantization; decode == original BF16)")
+    print("=" * 76)
+    print(f"{'family':<28}{'BF16 bytes':>15}{'packed bytes':>15}{'ratio':>8}")
+    for fam, v in sorted(summary["families"].items(), key=lambda x: -x[1]["bf16_bytes"]):
+        print(f"{fam:<28}{v['bf16_bytes']:>15,}{v['packed_bytes']:>15,}{v['ratio']:>8.4f}")
+    print(f"{'TOTAL':<28}{summary['total_bf16_bytes']:>15,}"
+          f"{summary['total_packed_bytes']:>15,}{summary['ratio']:>8.4f}")
+    print(f"verify: {verify['ok']}/{verify['n']} tensors byte-exact (bad: {verify['bad']})")
+    print(f"fast-path decode: {nbytes/1e6:.1f} MB in {dt:.2f}s = "
+          f"{report['decode_throughput_mbps']:.1f} MB/s ({len(sample)} tensors)")
+    print(f"peak RSS: {report['peak_rss_gb']:.2f} GB")
+    print(f"saved: {os.path.join(DL, 'benchmark_lossless.json')}")
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "legacy":
+        main()  # old MXFP4 benchmark path (requires torch; explicitly lossy)
+    else:
+        run_lossless()  # default: honest lossless report

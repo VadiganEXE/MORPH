@@ -1,62 +1,51 @@
-"""MORPH v2 — inventory: stream every tensor, classify, count bytes.
+"""MORPH v2 — inventory: stream every tensor, classify into the 7 real
+tensor families, count bytes. Torch-free (raw safetensors mmap).
 
-Output: morph_out/inventory.json with per-category bytes and a baseline
-record. Runs in streaming mode (one tensor in RAM at a time).
+Output: morph_out/inventory.json with per-family bytes and tensor counts.
+100% of checkpoint tensors are enumerated — nothing is lumped away.
 """
 from __future__ import annotations
 
+import json
 import os
-import re
 import sys
 
 import numpy as np
 
-sys.path.insert(0, "/home/z/my-project/morph")
-from morph_common import TensorStore, load_config, save_json  # noqa: E402
+sys.path.insert(0, "/home/z/my-project/morph")  # noqa: E402
+from codec_lossless import RawSafeStore, family_of  # noqa: E402
 
 OUT_DIR = "/home/z/my-project/morph_out"
+MODEL_DIR = "/home/z/my-project/models/qwen35-2b-moe-abliterated"
 
 
 def main():
-    cfg = load_config()
-    store = TensorStore(cfg["model"]["path"])
     os.makedirs(OUT_DIR, exist_ok=True)
+    store = RawSafeStore(MODEL_DIR)
 
-    cats = {}
-    expert_pat = re.compile(r"layers\.(\d+)\.mlp\.experts\.(\d+)\.(gate|up|down)_proj\.weight$")
+    fam = {}
     rows = []
     total = 0
-    for k in sorted(store.keys):
-        shape = store.shape(k)
-        nbytes = int(np.prod(shape)) * 2  # bf16 on disk
-        total += nbytes
-        m = expert_pat.search(k)
-        if m:
-            cat = "routed_experts"
-            sub = f"{m.group(3)}_proj"
-        else:
-            cat = "backbone"
-            sub = "other"
-        cats.setdefault(cat, {}).setdefault(sub, 0)
-        cats[cat][sub] += nbytes
-        rows.append({"key": k, "shape": list(shape), "bytes": nbytes, "cat": cat})
+    for k in store.keys:
+        b = store.nbytes(k)
+        f = family_of(k)
+        fam.setdefault(f, [0, 0])
+        fam[f][0] += b
+        fam[f][1] += 1
+        total += b
+        rows.append({"key": k, "shape": list(store.shape(k)), "bytes": b, "family": f})
 
-    routed = sum(cats.get("routed_experts", {}).values())
-    backbone = sum(cats.get("backbone", {}).values())
     inv = {
-        "model": cfg["model"]["name"],
+        "model": "luvette/Qwen3.5-2B-MoE-A1.3B-abliterated",
         "total_bytes": total,
-        "routed_expert_bytes": routed,
-        "backbone_bytes": backbone,
-        "categories": cats,
         "n_tensors": len(rows),
-        "expert_tensor_keys": len([r for r in rows if r["cat"] == "routed_experts"]),
+        "families": {k: {"bytes": v[0], "tensors": v[1]} for k, v in fam.items()},
     }
-    save_json(os.path.join(OUT_DIR, "inventory.json"), inv)
-    print(f"total {total/1e9:.3f} GB | routed experts {routed/1e9:.3f} GB ({routed/total:.1%}) | backbone {backbone/1e9:.3f} GB")
-    for cat, subs in cats.items():
-        for sub, b in subs.items():
-            print(f"  {cat}/{sub}: {b/1e6:.1f} MB")
+    json.dump(inv, open(os.path.join(OUT_DIR, "inventory.json"), "w"), indent=1)
+
+    print(f"total {total:,} B ({total/2**30:.3f} GiB) across {len(rows)} tensors")
+    for k, v in sorted(fam.items(), key=lambda x: -x[1][0]):
+        print(f"  {k:<28} {v[0]:>13,} B  {v[1]:>5} tensors  {100*v[0]/total:>5.1f}%")
 
 
 if __name__ == "__main__":
