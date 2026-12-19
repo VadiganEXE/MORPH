@@ -109,13 +109,14 @@ def mine_candidate_rules(T: np.ndarray, n: int, ncols: int, cap: int = 24):
         if colpos.size:
             # find the run containing r0
             pos = np.searchsorted(colpos, r0)
+            colpos_set = set(colpos.tolist())  # built ONCE (was per-step: quadratic)
             # search neighborhood runs
             for lo in range(max(0, pos - 8), pos + 1):
                 if lo >= colpos.size:
                     break
                 r_start = int(colpos[lo])
                 end = r_start
-                while (end + 1) in set(colpos.tolist()):
+                while (end + 1) in colpos_set:
                     end += 1
                 cands.append((R_COLSPAN, c0, r_start, end))
         # strided rows/cols

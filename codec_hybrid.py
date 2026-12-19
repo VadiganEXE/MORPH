@@ -155,16 +155,25 @@ def encode_table(T: np.ndarray, n: int, ncols: int, cfg: dict):
     bitmap (1 bit/cell).
     """
     cands = []
-    db = delta_encode(T)
-    cands.append((len(db), METHOD_DELTA, db))
-    rb = rle_encode(T, n)
-    cands.append((len(rb), METHOD_RLE, rb))
+    # delta/RLE payloads cost >= ~2 bytes/position; the bitmap is a fixed
+    # n/8 bytes. On dominant tables (T.size > n/20) they can never win, and
+    # their int64 gap temporaries (11+ B/position) would OOM small hosts —
+    # so they are only built where they can pay.
+    small_enough = T.size <= max(8_000_000, n // 20)
+    db = delta_encode(T) if small_enough else None
+    if db is not None:
+        cands.append((len(db), METHOD_DELTA, db))
+    rb = rle_encode(T, n) if small_enough else None
+    if rb is not None:
+        cands.append((len(rb), METHOD_RLE, rb))
     bm = bitmap_encode(T, n)
     cands.append((len(bm), METHOD_BITMAP, bm))
     # equations: mine only when positions cluster AND the cheap streams are
-    # not already trivially small (mining huge tables costs CPU)
-    if T.size >= 2 and max(len(db), len(rb), len(bm)) > 512:
-        gaps = np.diff(T)
+    # not already trivially small (mining huge tables costs CPU/RAM — the
+    # measured result on real weights is that rules never pay on large
+    # tables, so mining is capped at 2M positions)
+    if 2 <= T.size <= 2_000_000 and max(len(c[2]) for c in cands) > 512:
+        gaps = np.diff(T) if T.size > 1 else np.array([1])
         nruns = 1 + int(np.count_nonzero(gaps != 1))
         avg_run = T.size / nruns
         if avg_run >= cfg.get("mine_min_avg_run", 2.0):

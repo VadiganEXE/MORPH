@@ -1,0 +1,14 @@
+{
+ "ok": 440,
+ "bad": [],
+ "n": 440,
+ "rel_l2_per_family": {
+  "gdn_linear_attn": 0.6869662935530381,
+  "norms": 0.019574362168747247,
+  "routed_experts": 1.357445696815447,
+  "shared_expert": 0.0,
+  "router_gate": 0.29262804999960745,
+  "softmax_attention": 0.6932951516923738,
+  "embeddings(tied lm_head)": 0.4129274060510272
+ }
+}

@@ -141,6 +141,30 @@ python3 benchmark.py                                     # honest family/verify 
 python3 runtime.py                                       # greedy smoke (needs transformers)
 ```
 
+## End-to-end test results (2026-12-19, mradermacher GGUF sources)
+
+Both community GGUFs of the model were run through the tool and rebuilt:
+
+| source | pack size | bits/w | codes-exact | rebuild loads | model talks |
+|---|---:|---:|---|---|---|
+| f16.gguf (3.79 GB) | 463,087,212 B | 1.962 | 440/440 | YES (exit 0) | **word salad** |
+| Q4_K_M.gguf (1.34 GB) | 463,782,921 B | 1.965 | 440/440 | YES (exit 0) | **word salad** |
+
+- **The bridge works mechanically end-to-end**: pack -> rebuilt GGUF ->
+  llama-completion loads all 440 tensors with exact shapes/dtypes and generates.
+- **The chat test is honest**: both rebuilt models produce fluent-token word
+  salad. Root cause is the hybrid's 4-bit per-tensor uniform quantization
+  (rel-L2 0.41-1.36 per family; the GGUF's FUSED expert tensors make it
+  worse - one 16-level grid spans all 32 experts of a layer). The stock
+  GGUFs chat coherently through the same binary, so it is the codec stage,
+  not the bridge.
+- **The two packs are nearly identical in size (~463 MB)**: the hybrid
+  re-encodes at its own fixed 4-bit grid regardless of the input's
+  precision. "The Q4 should be ~120 MB" would require encoding the Q4's own
+  block structure losslessly - a different (future) codec, not this one.
+- The v2 LOSSLESS path (`codec_lossless.py`, byte-exact) is the
+  quality-preserving alternative; its chat was verified previously.
+
 ## llama.cpp bridge (the compatibility layer)
 
 MORPH tables are not a llama.cpp tensor type (that is the phase-2 fork work,

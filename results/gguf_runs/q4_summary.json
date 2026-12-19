@@ -1,0 +1,51 @@
+{
+ "model": "gguf:Qwen3.5-2B-MoE-A1.3B-abliterated.Q4_K_M.gguf",
+ "codec": "hybrid: 4-bit values + 1-bit position tables + equations",
+ "bits": 4,
+ "n_tensors": 440,
+ "n_weights": 1888165696,
+ "total_bf16_bytes": 3776331392,
+ "total_packed_bytes": 463782921,
+ "ratio": 0.12281308838056551,
+ "bits_per_weight": 1.9650094140890482,
+ "cap_bytes": 629145600,
+ "under_cap": true,
+ "cap_headroom_bytes": 165362679,
+ "families": {
+  "gdn_linear_attn": {
+   "bf16_bytes": 758224512,
+   "packed_bytes": 85466717,
+   "ratio": 0.11271953840500477
+  },
+  "norms": {
+   "bf16_bytes": 206848,
+   "packed_bytes": 35471,
+   "ratio": 0.17148340810643564
+  },
+  "routed_experts": {
+   "bf16_bytes": 1811939328,
+   "packed_bytes": 189731727,
+   "ratio": 0.10471196472644806
+  },
+  "shared_expert": {
+   "bf16_bytes": 9535488,
+   "packed_bytes": 3024,
+   "ratio": 0.00031713112113402063
+  },
+  "router_gate": {
+   "bf16_bytes": 3145728,
+   "packed_bytes": 364650,
+   "ratio": 0.11591911315917969
+  },
+  "softmax_attention": {
+   "bf16_bytes": 176160768,
+   "packed_bytes": 18231031,
+   "ratio": 0.10349086920420329
+  },
+  "embeddings(tied lm_head)": {
+   "bf16_bytes": 1017118720,
+   "packed_bytes": 169950301,
+   "ratio": 0.16708993518475404
+  }
+ }
+}

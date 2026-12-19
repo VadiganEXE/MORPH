@@ -1,0 +1,19 @@
+MORPH v3 HYBRID (4-bit values + position tables + equations)
+model: Qwen3.5-2B-MoE (2,672 BF16 tensors, 1,888,165,696 weights)
+
+family                        BF16 B      packed B   ratio  bits/w  H bits/w  tables
+------------------------------------------------------------------------------------
+routed_experts         1,811,939,328   189,341,056  0.1045   1.672     2.214     430
+embeddings(tied lm_head) 1,017,118,720   169,930,315  0.1671   2.673     1.880     112
+gdn_linear_attn          758,224,512    85,198,074  0.1124   1.798     1.886     487
+softmax_attention        176,160,768    18,214,622  0.1034   1.654     1.638     206
+shared_expert              9,535,488         3,024  0.0003   0.005    -0.000      96
+router_gate                3,145,728       364,650  0.1159   1.855     2.648       0
+norms                        206,848        35,471  0.1715   2.744     3.506      15
+------------------------------------------------------------------------------------
+TOTAL                  3,776,331,392   463,087,212  0.1226   1.962
+
+600 MB CAP: MET — 441.6 MiB (+166,058,388 B headroom)
+required for cap: 2.666 bits/weight; achieved: 1.962
+decode: 255.0 MB/s over 79 tensors (544 MB covered), peak RSS 0.31 GB
+-> /home/z/my-project/morph-v3/MORPH-v3-hybrid/results/hybrid_benchmark_bits4.json
