@@ -10,6 +10,9 @@ jobs:
   upload-hf:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout tool files
+        uses: actions/checkout@v4
+
       - name: Download native release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -71,8 +74,7 @@ jobs:
           ls -laR hfrepo | head -40
 
       - name: Stage tool files
-        uses: actions/checkout@v4
-      - run: |
+        run: |
           cp codec_native.py native_pack_to_gguf.py gguf_store.py pack_to_gguf.py \
              codec_hybrid.py code_tables.py codec_lossless.py morph_common.py \
              config.yaml hfrepo/morph-tool/
