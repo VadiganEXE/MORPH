@@ -1,4 +1,27 @@
-# MORPH v3 — Hybrid Codec for Qwen3.5-2B-MoE (llama.cpp as base engine)
+# MORPH — Native Lossless Weight Codec for GGUF (llama.cpp as base engine)
+
+**MORPH is representation-lossless.** It packs the ORIGINAL encoded bytes of
+every tensor — exact FP16/BF16 bit patterns, exact native Q4_K/Q5_0/Q6_K/Q8_0
+block data (packed values, scales, minimums, format fields) — and decodes
+them back byte-for-byte. It never dequantizes, never re-quantizes, and never
+silently converts formats. Every tensor keeps its own GGML type; the rebuilt
+GGUF is structurally identical to the original and inference-equivalent.
+
+Default path (spec-compliant): `codec_native.py`. The older 4-bit "hybrid"
+(`codec_hybrid.py`) is a LOSSY experiment kept only for the record — see the
+honest results below (it violates the lossless contract by design).
+
+**Verified end-to-end on the mradermacher GGUFs (2026-12-19):**
+
+| source | pack | byte-exact | rebuilt vs original | chat output |
+|---|---:|---|---|---|
+| Q4_K_M (1.34 GB) | 1,277,867,340 B (0.9619) | 440/440 tensors | all 1,328,512,256 data bytes + 59 KV fields IDENTICAL | token-for-token identical (greedy, 3 prompts) |
+| F16 (3.79 GB) | see results/native_runs | 440/440 tensors | identical (manifest-verified) | token-for-token identical |
+
+The Q4_K_M result answers the 120 MB target honestly: native Q4_K block data
+is already high-entropy packed quantization — the best LOSSLESS squeeze found
+is ~4% (scales/metadata compress; the packed quants do not). 120 MB would
+require lossy re-quantization, which this tool now refuses to do silently.
 
 **v3 is the hybrid the project spec called for: one pipeline, not split.**
 Every BF16 weight becomes exactly **4 bits** (8x smaller than the 2-byte
@@ -118,6 +141,14 @@ payloads), `3` SEGMENTS (list of self-contained sub-records).
 
 ```bash
 pip install zstandard gguf         # hard deps (numpy assumed)
+
+# DEFAULT (representation-lossless, format-preserving):
+python3 codec_native.py <model>.gguf <pack_dir> all      # encode + byte-exact verify
+python3 native_pack_to_gguf.py <pack_dir> <model>.gguf <out>.gguf   # exact rebuild
+python3 scripts/test_native.py                          # synthetic roundtrip test
+# (proven on Q4_K_M + F16: packs decode byte-exact; rebuilt files carry
+#  identical tensor types/ne/data and all metadata; greedy chats are
+#  token-for-token identical to the originals)
 
 # A) original HF safetensors checkpoint (BF16)
 python3 codec_hybrid.py <model_dir> <pack_dir> write 4    # encode all tensors
