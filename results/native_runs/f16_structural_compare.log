@@ -1,0 +1,3 @@
+KV metadata: 59 fields identical to original
+tensors: 440 — names, GGML types, ne dims and all 3,780,672,768 data bytes IDENTICAL to the original (sha256 chain)
+RESULT: rebuilt file is byte-for-byte equivalent to the original in every tensor + all metadata

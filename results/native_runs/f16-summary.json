@@ -1,0 +1,22 @@
+{
+ "model": "f16.gguf",
+ "codec": "native: representation-lossless (exact bytes in/out)",
+ "n_tensors": 440,
+ "total_native_bytes": 3780672768,
+ "total_packed_bytes": 2792111591,
+ "ratio": 0.7385224171297546,
+ "by_type": {
+  "F32": {
+   "native": 8682752,
+   "packed": 3027807,
+   "tensors": 181,
+   "ratio": 0.3487151308709497
+  },
+  "F16": {
+   "native": 3771990016,
+   "packed": 2789083784,
+   "tensors": 259,
+   "ratio": 0.7394197153675605
+  }
+ }
+}

@@ -16,7 +16,7 @@ honest results below (it violates the lossless contract by design).
 | source | pack | byte-exact | rebuilt vs original | chat output |
 |---|---:|---|---|---|
 | Q4_K_M (1.34 GB) | 1,277,867,340 B (0.9619) | 440/440 tensors | all 1,328,512,256 data bytes + 59 KV fields IDENTICAL | token-for-token identical (greedy, 3 prompts) |
-| F16 (3.79 GB) | see results/native_runs | 440/440 tensors | identical (manifest-verified) | token-for-token identical |
+| F16 (3.79 GB) | 2,792,111,591 B (0.7385) | 440/440 tensors | identical (manifest-verified: 3,780,672,768 data bytes + 59 KV fields) | token-for-token identical (greedy, 3 prompts) |
 
 The Q4_K_M result answers the 120 MB target honestly: native Q4_K block data
 is already high-entropy packed quantization — the best LOSSLESS squeeze found

@@ -1,0 +1,40 @@
+{
+ "model": "Q4_K_M.gguf",
+ "codec": "native: representation-lossless (exact bytes in/out)",
+ "n_tensors": 440,
+ "total_native_bytes": 1328512256,
+ "total_packed_bytes": 1277867340,
+ "ratio": 0.9618784728772574,
+ "by_type": {
+  "F32": {
+   "native": 8682752,
+   "packed": 3027807,
+   "tensors": 181,
+   "ratio": 0.3487151308709497
+  },
+  "Q6_K": {
+   "native": 522117120,
+   "packed": 518636945,
+   "tensors": 13,
+   "ratio": 0.9933344936094032
+  },
+  "Q4_K": {
+   "native": 532094976,
+   "packed": 505979095,
+   "tensors": 198,
+   "ratio": 0.9509187604131786
+  },
+  "Q8_0": {
+   "native": 161267712,
+   "packed": 150153614,
+   "tensors": 24,
+   "ratio": 0.9310829312193627
+  },
+  "Q5_0": {
+   "native": 104349696,
+   "packed": 100069879,
+   "tensors": 24,
+   "ratio": 0.958985822057402
+  }
+ }
+}
