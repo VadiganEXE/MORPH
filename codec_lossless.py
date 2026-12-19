@@ -551,32 +551,66 @@ class LosslessStore:
         return _bf16_bytes_to_f32(raw).reshape(shp).copy()
 
     def get_rows(self, key, rows) -> np.ndarray:
-        """Contiguous rows [rows[0], rows[-1]+1) as float32 [n, H].
-        For segmented tensors only the covering segments are decoded."""
-        r0, r1 = rows[0], rows[-1] + 1
+        """Arbitrary rows (any order, duplicates allowed) as float32 [n, H].
+
+        Contiguous ascending ranges keep the fast span path (used by the
+        tied-embedding logits sweep). Scattered ids (prompt embedding
+        lookups) are gathered row-by-row, decoding only the segments that
+        contain a requested row; a row straddling a segment boundary is
+        stitched from the covering segments."""
         shp = self.shapes[key]
         H = shp[-1]
+        n = len(rows)
+        if n == 0:
+            return np.empty((0, H), dtype=np.float32)
+        r0, r1 = rows[0], rows[-1] + 1
+        contiguous = n == r1 - r0 and all(rows[i] == r0 + i for i in range(n))
         if self._seg_info[key]:
             seg_words = self._seg_layout[key]
-            w0, w1 = r0 * H, r1 * H
-            out = np.empty((r1 - r0) * H, dtype=np.float32)
+            if contiguous:
+                out = np.empty((r1 - r0) * H, dtype=np.float32)
+                seg_map = {}
+                # segments covering [w0, w1)
+                w0, w1 = r0 * H, r1 * H
+                si0 = w0 // seg_words
+                si1 = (w1 - 1) // seg_words
+                for si in range(si0, si1 + 1):
+                    sa = si * seg_words
+                    raw = self._seg_raw(key, si, seg_map)
+                    a = max(w0, sa)
+                    b = min(w1, sa + len(raw) // 2)
+                    sub = np.frombuffer(raw[(a - sa) * 2: (b - sa) * 2], dtype=np.uint8)
+                    out[(a - w0) * H: (b - w0) * H] = _bf16_bytes_to_f32(sub.tobytes())
+                    self.stats["bytes_served"] += (b - a) * 2
+                return out.reshape(r1 - r0, H)
+            # scattered rows: decode only the segments that contain them
+            out = np.empty((n, H), dtype=np.float32)
             seg_map = {}
-            # segments covering [w0, w1)
-            si0 = w0 // seg_words
-            si1 = (w1 - 1) // seg_words
-            for si in range(si0, si1 + 1):
-                sa = si * seg_words
-                raw = self._seg_raw(key, si, seg_map)
-                a = max(w0, sa)
-                b = min(w1, sa + len(raw) // 2)
-                sub = np.frombuffer(raw[(a - sa) * 2: (b - sa) * 2], dtype=np.uint8)
-                out[(a - w0) * H: (b - w0) * H] = _bf16_bytes_to_f32(sub.tobytes())
-                self.stats["bytes_served"] += (b - a) * 2
-            return out.reshape(r1 - r0, H)
+            for j, r in enumerate(rows):
+                w0 = r * H
+                w1 = w0 + H
+                parts = []
+                si = w0 // seg_words
+                while True:
+                    sa = si * seg_words
+                    raw = self._seg_raw(key, si, seg_map)
+                    a = max(w0, sa)
+                    b = min(w1, sa + len(raw) // 2)
+                    if b > a:
+                        parts.append(raw[(a - sa) * 2: (b - sa) * 2])
+                    if b >= w1:
+                        break
+                    si += 1
+                self.stats["bytes_served"] += H * 2
+                out[j] = _bf16_bytes_to_f32(b"".join(parts))
+            return out
         raw = self._raw(key)
-        self.stats["bytes_served"] += (r1 - r0) * H * 2
-        sub = np.frombuffer(raw[r0 * H * 2: r1 * H * 2], dtype=np.uint8)
-        return _bf16_bytes_to_f32(sub.tobytes()).reshape(r1 - r0, H)
+        out = np.empty((n, H), dtype=np.float32)
+        for j, r in enumerate(rows):
+            off = r * H * 2
+            out[j] = _bf16_bytes_to_f32(raw[off:off + H * 2])
+        self.stats["bytes_served"] += n * H * 2
+        return out
 
 
 if __name__ == "__main__":

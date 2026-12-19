@@ -1,0 +1,6 @@
+[transformers] PyTorch was not found. Models won't be available and only tokenizers, configuration and file/data utilities can be used.
+engine up in 0.0s (weights served from lossless.pack)
+prefill 6 tokens in 38.3s
+OUTPUT: ' 10.\n\n### 19.'
+decode: 10 tokens in 320.2s = 0.031 tok/s
+CHAT_SMOKE2_DONE

@@ -100,8 +100,11 @@ def mine_candidate_rules(T: np.ndarray, n: int, ncols: int, cap: int = 24):
             for (a, b) in runs:  # (start,end) inclusive
                 if a <= c0 <= b:
                     cands.append((R_ROWSPAN, r0, a, b))
-        # column spans through p0 (full/partial)
-        col = Tset[r0::ncols] if False else Tset.reshape(-1, ncols)[:, c0]
+        # column spans through p0 (full/partial); pad to a whole number of
+        # rows so mid-row segment cuts (n % ncols != 0) still reshape
+        pad = (-n) % ncols
+        Tp = np.concatenate([Tset, np.zeros(pad, dtype=bool)]) if pad else Tset
+        col = Tp.reshape(-1, ncols)[:, c0]
         colpos = np.flatnonzero(col)
         if colpos.size:
             # find the run containing r0
@@ -187,7 +190,9 @@ def rle_encode(pos: np.ndarray, n: int) -> bytes:
     run_len = np.diff(np.concatenate([run_starts, [pos.size]]))
     # positions at run starts
     pos_v = pos[run_starts].astype(np.int64)
-    gaps_v = np.diff(pos_v)
+    # gap = distance from the END of the previous run (decode replays
+    # cur = prev_start + prev_len, then cur += gap) — not start-to-start
+    gaps_v = np.diff(pos_v) - run_len[:-1]
     gaps_v = np.concatenate([[pos_v[0]], gaps_v]) if pos_v.size else np.array([], dtype=np.int64)
     payload = np.concatenate([[n], np.stack([gaps_v, run_len], axis=1).ravel()]).astype(np.int64)
     return varint_encode_array(payload)

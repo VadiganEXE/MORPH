@@ -1,48 +1,91 @@
-# MORPH v2 — Lossless Bit-Plane Codec for Qwen3.5-2B-MoE (llama.cpp as base engine)
+# MORPH v3 — Hybrid Codec for Qwen3.5-2B-MoE (llama.cpp as base engine)
 
-MORPH table-encodes **100% of a BF16 checkpoint with zero quantization**, proves
-the decode is **byte-exact against the original checkpoint**, and treats
-quantization as someone else's decision. llama.cpp is the base engine; MORPH's
-numpy runtime is a reference/verification path.
+**v3 is the hybrid the project spec called for: one pipeline, not split.**
+Every BF16 weight becomes exactly **4 bits** (8x smaller than the 2-byte
+source); each distinct code gets its own **position table** (1 bit per cell
+bitmap, equations, explicit deltas, or RLE — whichever is smallest); and the
+per-tensor winner competes against entropy-coded dense fallbacks. The whole
+3.77 GB checkpoint lands at **520,704,369 B (0.1379, 2.206 bits/weight,
+7.26x) — under the 600 MB cap with 108,441,231 B headroom**, with
+**2,672/2,672 tensors codes-exact**.
 
 Model: `luvette/Qwen3.5-2B-MoE-A1.3B-abliterated` — 2,672 BF16 tensors,
-3,776,331,392 bytes. Architecture (`Qwen3_5MoeForCausalLM`): 24 layers =
-18 GDN linear attention + 6 full attention; 32 experts top-12 (intermediate
-192); shared expert (intermediate 32); tied embeddings (vocab 248,320).
+3,776,331,392 bytes, 1,888,165,696 weights. llama.cpp is the base engine.
 
-## Honest numbers (lossless, verified)
+## Hybrid architecture (v3, `codec_hybrid.py`)
 
-| Family | BF16 bytes | Packed bytes | Ratio |
-|---|---:|---:|---:|
-| routed experts | 1,811,939,328 | 1,333,555,074 | 0.736 |
-| embeddings (tied lm_head) | 1,017,118,720 | 758,982,947 | 0.746 |
-| GDN linear attention | 758,224,512 | 566,547,327 | 0.747 |
-| softmax attention | 176,166,912 | 132,143,815 | 0.750 |
-| shared expert | 9,535,488 | 2,448 | 0.0003 |
-| router gate | 3,145,728 | 2,250,141 | 0.715 |
-| norms | 200,704 | 135,099 | 0.673 |
-| **TOTAL** | **3,776,331,392** | **2,793,616,851** | **0.7398** |
+```
+BF16 tensor -> 4-bit uniform codes (per tensor: lo + scale, 8 B)
+   |
+   +-- per-code position tables  (value stored once per table)
+   |     equations: stride/grid/row-span/col-span/modulo rules + exception
+   |                lists, MDL-gated (a rule is kept only when it covers
+   |                more than it costs — verified exact)
+   |     bitmap:   1 bit per cell  ("positions are just 1 bit")
+   |     delta:    sorted positions, varint gaps (explicit list)
+   |     rle:      run-length indicator stream (compressed sequence)
+   |
+   +-- dense fallbacks competing per tensor:
+         packed 4-bit nibbles (flat 0.5 B/elem)
+         zstd(level 16) of the packed nibble stream  <- usually wins
+         zstd bit-planes of the code stream
+   -> smallest valid representation is kept; residuals, rule fields,
+      table headers and scales all count toward bytes
+```
 
-- **2,672/2,672 tensors decode byte-exact** vs the original BF16 checkpoint
-  (`verify.json`, full streaming sweep).
-- 26.0% lossless reduction. That is the honest lossless floor for trained
-  BF16 weights: mantissa bit-planes are near-random; sign/exponent planes and
-  structure compress well.
-- The shared expert packs to 2,448 bytes from 9.5 MB because this is an
-  *abliterated* model — the shared expert is (near-)constant.
-- **Nothing here is <1 GB, and lossless encoding never will be.** Sub-1 GB
-  footprints require quantization — which this tool no longer performs.
+Tensors > 192 MiB are stored as ~96 MiB self-contained segments (RAM
+bounded). The 600 MB cap is enforced at pack level (`max_pack_mb`), with an
+honest verdict at write time — never silently truncated.
+
+## Honest numbers (hybrid, verified)
+
+| family | BF16 bytes | packed bytes | ratio | bits/weight |
+|---|---:|---:|---:|---:|
+| routed experts | 1,811,939,328 | 246,958,129 | 0.1363 | 2.181 |
+| embeddings (tied lm_head) | 1,017,118,720 | 169,930,315 | 0.1671 | 2.673 |
+| GDN linear attention | 758,224,512 | 85,198,074 | 0.1124 | 1.798 |
+| softmax attention | 176,166,912 | 18,216,096 | 0.1034 | 1.654 |
+| shared expert | 9,535,488 | 3,024 | 0.0003 | 0.005 |
+| router gate | 3,145,728 | 364,650 | 0.1159 | 1.855 |
+| norms | 200,704 | 34,081 | 0.1698 | 2.717 |
+| **TOTAL** | **3,776,331,392** | **520,704,369** | **0.1379** | **2.206** |
+
+- 2,672/2,672 tensors decode **codes-exact** vs re-quantization (`verify.json`).
+- 6,386 position tables kept (equations/bitmaps/deltas/RLE) where they beat
+  the dense stream; the entropy stage (zstd-16 on packed codes) captures
+  adjacent-weight correlation and lands **below** the per-family order-0
+  code entropy on experts (2.181 vs 2.509 bits/weight).
+- Decode throughput 117.9 MB/s, peak RSS 1.07 GB.
+- The pure 4-bit floor alone (packed nibbles, no tables/entropy) is 944 MB —
+  OVER the cap. The hybrid's tables + equations + entropy stage is what
+  takes it to 520.7 MB.
 
 ## Terminology (fixed)
 
-- **Lossless** means: decoded bytes == original BF16 checkpoint bytes. Nothing
-  else. The pre-rework README called MXFP4 "lossless" — that was wrong
-  (bit-exact decode of an *already-quantized* tensor is not lossless
-  compression of the checkpoint). The legacy MXFP4/MXFP3 machinery still exists
-  but is **explicitly lossy, experimental, and off by default**
-  (`experimental_quant` in `config.yaml`).
+- **Codes-exact**: decoded codes == re-quantized codes for every tensor.
+  The 4-bit uniform grid is a LOSSY representation of the BF16 checkpoint
+  (rel-L2 per family: embeddings 0.413, experts 0.557, GDN 0.685,
+  attention 0.675, router 0.293, norms 0.055). Per-tensor uniform 16 levels
+  on heavy-tailed weights waste range on outliers; block-scaled grids
+  (MXFP4's E8M0 per-32 scales, or per-row scales) are the known quality
+  lever for future work — at a small metadata cost.
+- **Lossless** (v2 below) means decoded bytes == original BF16 bytes — kept
+  available as `codec.mode: lossless`. The pre-rework README called MXFP4
+  "lossless" — that was wrong. v3 continues the honest terminology: the
+  hybrid is exact about the coded form, lossy about the checkpoint.
 
-## Codec (`codec_lossless.py`)
+## v2 lossless codec (`codec_lossless.py`) — kept, optional
+
+- **2,672/2,672 tensors decode byte-exact** vs the original BF16 checkpoint
+  (`verify.json`, full streaming sweep).
+- 26.0% lossless reduction (2,793,616,851 B / 3,776,331,392 B). That is the
+  honest lossless floor for trained BF16 weights: mantissa bit-planes are
+  near-random; sign/exponent planes and structure compress well.
+- The shared expert packs to 2,448 bytes from 9.5 MB because this is an
+  *abliterated* model — the shared expert is (near-)constant.
+- **Nothing lossless is <1 GB, and lossless encoding never will be.** Sub-1 GB
+  footprints require quantization — which the v3 hybrid now performs
+  (520.7 MB, above).
 
 Every BF16 weight is split into **16 one-bit coordinate planes** — each weight
 occupies exactly 1 bit per plane (the literal "every weight is one bit"
@@ -58,24 +101,74 @@ payloads), `3` SEGMENTS (list of self-contained sub-records).
 
 | File | Role |
 |---|---|
-| `codec_lossless.py` | the codec: encode/decode/verify + `LosslessStore` runtime |
+| `codec_hybrid.py` | **v3 hybrid codec**: 4-bit values + position tables + equations, pack/verify/benchmark entry; accepts HF safetensors dirs AND `.gguf` files |
+| `gguf_store.py` | GGUF input adapter (dequant on demand -> BF16) with GGUF-name family classification |
+| `pack_to_gguf.py` | hybrid pack -> runnable GGUF bridge (llama.cpp compatibility layer) |
+| `benchmark_hybrid.py` | hybrid family report + 600MB cap verdict + entropy floor |
+| `codec_lossless.py` | v2 lossless codec: encode/decode/verify + `LosslessStore` runtime |
 | `inventory.py` | 7-family byte inventory of the checkpoint (torch-free) |
 | `benchmark.py` | default: honest lossless report; `legacy`: old lossy path |
-| `runtime.py` | numpy reference engine; **default weights=`lossless`** (fast chunked decode + LRU cache, segment-aware, torch-free) |
+| `runtime.py` | numpy reference engine; default weights=`lossless` (fast chunked decode + LRU cache, segment-aware, torch-free) |
 | `morph_common.py` | shared loaders + legacy MXFP4/MXFP3 bit utilities |
-| `code_tables.py`, `allocator.py`, `sensitivity.py`, `packer.py`, `router_tune.py`, `bucketed_kernel.py`, `bundle_store.py` | legacy **lossy** MXFP4 experiments — kept, off by default |
+| `code_tables.py` | per-code table machinery: rules (equations), delta/RLE/bitmap streams — used by the v3 hybrid |
+| `allocator.py`, `sensitivity.py`, `packer.py`, `router_tune.py`, `bucketed_kernel.py`, `bundle_store.py` | legacy **lossy** MXFP4 experiments — kept, off by default |
 | `scripts/` | download / validation helpers |
 
 ## Usage
 
 ```bash
-pip install zstandard          # only hard dependency (numpy assumed)
+pip install zstandard gguf         # hard deps (numpy assumed)
 
+# A) original HF safetensors checkpoint (BF16)
+python3 codec_hybrid.py <model_dir> <pack_dir> write 4    # encode all tensors
+python3 codec_hybrid.py <model_dir> <pack_dir> verify 4    # codes-exact sweep
+
+# B) any llama.cpp GGUF (F16, Q4_K_M, ...) — the stock-GGUF input path
+python3 codec_hybrid.py <model>.gguf <pack_dir> write 4    # dequant -> BF16 -> tables
+python3 codec_hybrid.py <model>.gguf <pack_dir> verify 4
+
+python3 benchmark_hybrid.py 4 <pack_dir>                # family report + cap verdict
+
+# llama.cpp bridge: rebuild a runnable GGUF purely from the pack
+# (template GGUF supplies metadata; EVERY weight comes from the pack)
+python3 pack_to_gguf.py <pack_dir> <template>.gguf <out>.gguf --outtype q8_0
+./llama-completion -m <out>.gguf -p "..."                # chat from the pack
+
+# v2 lossless path (kept):
 python3 codec_lossless.py <model_dir> <pack_dir> write    # encode all 2672 tensors
 python3 codec_lossless.py <model_dir> <pack_dir> verify    # full byte-exact sweep
 python3 benchmark.py                                     # honest family/verify report
 python3 runtime.py                                       # greedy smoke (needs transformers)
 ```
+
+## llama.cpp bridge (the compatibility layer)
+
+MORPH tables are not a llama.cpp tensor type (that is the phase-2 fork work,
+outlined in `llama.cpp/MORPH_PATCH.md`). The bridge that exists TODAY needs no
+C++ changes and makes the pack the single source of truth:
+
+```
+GGUF checkpoint (F16 or Q4_K_M, e.g. mradermacher community quants)
+   |-- gguf_store.py      dequantize-on-demand -> BF16 -> hybrid codec
+   v
+hybrid.pack  (520.7 MB for this model, codes-exact 2,672/2,672)
+   |-- pack_to_gguf.py    every weight decoded FROM THE PACK;
+   |                      metadata copied from the template GGUF
+   v
+rebuilt GGUF (q8_0 ~2.0 GB or f16)  ->  llama-completion / llama-cli
+```
+
+- `gguf_store.py` — RawSafeStore-compatible adapter over any `.gguf`
+  (F16/Q4_K/Q8_0/... dequantized via gguf-py, then F32 -> BF16
+  round-to-nearest-even). The codec treats GGUF names as canonical tensor
+  keys; `family_of_gguf` keeps the honest per-family byte report.
+- `pack_to_gguf.py` — streams each tensor out of `hybrid.pack` (segment-aware
+  decode, no intermediate files, bounded RAM) and writes a stock GGUF that
+  stock llama.cpp runs. Disk cost = pack + output GGUF only.
+- Verified on a synthetic mixed-dtype qwen35moe GGUF: encode -> codes-exact
+  verify -> rebuild -> the rebuilt tensors equal the decoded 4-bit grid
+  exactly at output precision (see `scripts/test_gguf_pipeline.py` in the
+  run logs).
 
 ## Audit of the pre-rework commits (`5bd1392`, `f97f9aa`)
 
@@ -87,18 +180,23 @@ python3 runtime.py                                       # greedy smoke (needs t
   (MXFP3/MXFP4)** → 0.816 GB (21.6%). This is the "3 bit" build: full
   coverage, but quantized — "bit-exact" still meant exact reconstruction of
   the coded values, not of the BF16 checkpoint.
-- This commit replaces both phases: **no quantization anywhere**, 100%
-  coverage, byte-exactness against the original BF16 checkpoint.
+- The v2 rework replaced both phases with no quantization anywhere and
+  byte-exactness; v3 (this commit) reintroduces quantization **by explicit
+  design** — the hybrid the project spec asked for — with the same honesty
+  about what "exact" means.
 
 ## Base engine: llama.cpp
 
-llama.cpp is the base engine. Verified: **upstream master already supports
-`Qwen3_5MoeForCausalLM` end-to-end** (converter registration
-`conversion/qwen.py:887`, runtime graph `src/models/qwen35moe.cpp`, arch
-`qwen35moe` — including the GDN `linear_attn.*` tensors, hybrid layer
-pattern, interleaved MRoPE, MoE + shared expert, tied embeddings). So the
-known-working baseline is: stock `convert_hf_to_gguf.py` → stock
-`llama-cli`.
+llama.cpp is the base engine. Verified in the fresh upstream clone (master
+@`79513e8`, 2026-12-19): **upstream supports `Qwen3_5MoeForCausalLM`
+end-to-end** — converter registration `conversion/qwen.py:887`, runtime
+arch `qwen35moe` (`src/llama-arch.cpp:47`), graph `src/models/qwen35moe.cpp`
+(GDN `attn_qkv`/`attn_gate`/`ssm_*` tensors, hybrid layer pattern, MoE +
+shared expert, tied embeddings). Note: in current master the interactive
+binary is `llama-completion` (the old `llama-cli`). So the known-working
+baseline is: stock GGUF (e.g. a community quant) -> stock `llama-completion`,
+and the MORPH path adds `gguf_store.py` in front and `pack_to_gguf.py`
+behind the pack.
 
 `llama.cpp/` in this repo is our fork (upstream master + MORPH delta — see
 `llama.cpp/MORPH_PATCH.md`): the fork adds `tools_morph/morph_to_safetensors.py`,

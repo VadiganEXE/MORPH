@@ -1,0 +1,53 @@
+{
+  "decode_sample_bytes": 1132406304,
+  "decode_sample_tensors": 49,
+  "decode_throughput_mbps": 55.6146845721021,
+  "families": {
+    "embeddings(tied lm_head)": {
+      "bf16_bytes": 1017118720,
+      "packed_bytes": 758982947,
+      "ratio": 0.7462088073651815
+    },
+    "gdn_linear_attn": {
+      "bf16_bytes": 758224512,
+      "packed_bytes": 566547327,
+      "ratio": 0.7472026003295447
+    },
+    "norms": {
+      "bf16_bytes": 200704,
+      "packed_bytes": 135099,
+      "ratio": 0.6731255978954082
+    },
+    "routed_experts": {
+      "bf16_bytes": 1811939328,
+      "packed_bytes": 1333555074,
+      "ratio": 0.7359821895758311
+    },
+    "router_gate": {
+      "bf16_bytes": 3145728,
+      "packed_bytes": 2250141,
+      "ratio": 0.7153005599975586
+    },
+    "shared_expert": {
+      "bf16_bytes": 9535488,
+      "packed_bytes": 2448,
+      "ratio": 0.0002567251932989691
+    },
+    "softmax_attention": {
+      "bf16_bytes": 176166912,
+      "packed_bytes": 132143815,
+      "ratio": 0.7501057576578285
+    }
+  },
+  "mode": "lossless",
+  "model": "luvette/Qwen3.5-2B-MoE-A1.3B-abliterated",
+  "peak_rss_gb": 3.64676,
+  "ratio": 0.7397700469080019,
+  "total_bf16_bytes": 3776331392,
+  "total_packed_bytes": 2793616851,
+  "verify": {
+    "bad": [],
+    "n": 2672,
+    "ok": 2672
+  }
+}

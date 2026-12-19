@@ -12,7 +12,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, "/home/z/my-project/morph")  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # noqa: E402
 from codec_lossless import RawSafeStore, family_of  # noqa: E402
 
 OUT_DIR = "/home/z/my-project/morph_out"

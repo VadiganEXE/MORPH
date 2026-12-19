@@ -20,7 +20,7 @@ import time
 
 import numpy as np
 
-sys.path.insert(0, "/home/z/my-project/morph")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from morph_common import TensorStore, load_config, quantize_mxfp4, save_json  # noqa
 from runtime import Engine, load_tokenizer  # noqa
 

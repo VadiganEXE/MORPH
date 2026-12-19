@@ -4,12 +4,21 @@ model:
   name: luvette/Qwen3.5-2B-MoE-A1.3B-abliterated
 
 codec:
-  mode: lossless              # bit-plane coordinate tables — NO quantization
-  coverage: all               # 100% of tensors: embeddings (tied lm_head), GDN
-                              # linear attention, softmax attention, shared
-                              # expert, router gate, norms, routed experts
+  mode: hybrid               # v3: 4-bit values + per-code position tables
+                             # (equations/bitmap/delta/RLE) + entropy-coded
+                             # code stream — one pipeline, not split
+  bits: 4                    # every weight is exactly 4 bits (8x vs BF16 bytes)
+  max_pack_mb: 600           # hard artifact cap; verified at write time
+  zstd_level: 16             # entropy level for plane/nibble candidates
+  coverage: all              # 100% of tensors: embeddings (tied lm_head), GDN
+                             # linear attention, softmax attention, shared
+                             # expert, router gate, norms, routed experts
+  pack_dir: /home/z/my-project/morph_out/hybrid
+  verify: codes-exact        # decoded codes == re-quantized codes, EVERY tensor
+
+lossless_v2:                 # previous lossless bit-plane codec (kept, optional)
   pack_dir: /home/z/my-project/morph_out/lossless
-  verify: byte-exact          # decoded bytes == original BF16 bytes, EVERY tensor
+  verify: byte-exact
 
 runtime:
   weights: lossless           # DEFAULT fast path: chunked plane decode + LRU

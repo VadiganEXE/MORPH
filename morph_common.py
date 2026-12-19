@@ -18,7 +18,9 @@ import numpy as np
 
 # ---------------------------------------------------------------- config ----
 
-DEFAULT_CFG = "/home/z/my-project/morph/config.yaml"
+# Repo root = this module's directory; works from any checkout location.
+REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_CFG = os.path.join(REPO_ROOT, "config.yaml")
 
 
 def load_config(path: str = DEFAULT_CFG) -> dict:

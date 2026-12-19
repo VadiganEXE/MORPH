@@ -1,0 +1,45 @@
+{
+ "model": "luvette/Qwen3.5-2B-MoE-A1.3B-abliterated",
+ "codec": "lossless bit-plane coordinate tables (no quantization)",
+ "n_tensors": 2672,
+ "total_bf16_bytes": 3776331392,
+ "total_packed_bytes": 2793616851,
+ "ratio": 0.7397700469080019,
+ "families": {
+  "embeddings(tied lm_head)": {
+   "bf16_bytes": 1017118720,
+   "packed_bytes": 758982947,
+   "ratio": 0.7462088073651815
+  },
+  "norms": {
+   "bf16_bytes": 200704,
+   "packed_bytes": 135099,
+   "ratio": 0.6731255978954082
+  },
+  "gdn_linear_attn": {
+   "bf16_bytes": 758224512,
+   "packed_bytes": 566547327,
+   "ratio": 0.7472026003295447
+  },
+  "routed_experts": {
+   "bf16_bytes": 1811939328,
+   "packed_bytes": 1333555074,
+   "ratio": 0.7359821895758311
+  },
+  "router_gate": {
+   "bf16_bytes": 3145728,
+   "packed_bytes": 2250141,
+   "ratio": 0.7153005599975586
+  },
+  "shared_expert": {
+   "bf16_bytes": 9535488,
+   "packed_bytes": 2448,
+   "ratio": 0.0002567251932989691
+  },
+  "softmax_attention": {
+   "bf16_bytes": 176166912,
+   "packed_bytes": 132143815,
+   "ratio": 0.7501057576578285
+  }
+ }
+}

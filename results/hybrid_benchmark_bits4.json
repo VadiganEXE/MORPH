@@ -1,0 +1,160 @@
+{
+ "bits": 4,
+ "pack_dir": "/home/z/my-project/morph_out/hybrid",
+ "families": [
+  {
+   "family": "routed_experts",
+   "bf16_bytes": 1811939328,
+   "packed_bytes": 246958129,
+   "ratio": 0.136294921791112,
+   "bits_per_weight": 2.180718748657792,
+   "entropy_bits_per_weight": 2.5091633728727833,
+   "tables": 5470,
+   "methods": {
+    "delta": 4647,
+    "rle": 1,
+    "rules": 0,
+    "bitmap": 822
+   },
+   "strategies": {
+    "tables": 362,
+    "raw4z": 1930,
+    "planes": 12
+   },
+   "weights": 905969664
+  },
+  {
+   "family": "embeddings(tied lm_head)",
+   "bf16_bytes": 1017118720,
+   "packed_bytes": 169930315,
+   "ratio": 0.1670702855611585,
+   "bits_per_weight": 2.673124568978536,
+   "entropy_bits_per_weight": 1.8804513167834422,
+   "tables": 112,
+   "methods": {
+    "delta": 97,
+    "rle": 0,
+    "rules": 0,
+    "bitmap": 15
+   },
+   "strategies": {
+    "segments": 1
+   },
+   "weights": 508559360
+  },
+  {
+   "family": "gdn_linear_attn",
+   "bf16_bytes": 758224512,
+   "packed_bytes": 85198074,
+   "ratio": 0.11236523305645914,
+   "bits_per_weight": 1.7978437289033462,
+   "entropy_bits_per_weight": 1.8856001114444418,
+   "tables": 487,
+   "methods": {
+    "delta": 422,
+    "rle": 0,
+    "rules": 0,
+    "bitmap": 65
+   },
+   "strategies": {
+    "raw4": 54,
+    "raw4z": 72,
+    "tables": 31,
+    "planes": 5
+   },
+   "weights": 379112256
+  },
+  {
+   "family": "softmax_attention",
+   "bf16_bytes": 176166912,
+   "packed_bytes": 18216096,
+   "ratio": 0.103402482300422,
+   "bits_per_weight": 1.654439716806752,
+   "entropy_bits_per_weight": 1.6377665178386072,
+   "tables": 206,
+   "methods": {
+    "delta": 177,
+    "rle": 0,
+    "rules": 0,
+    "bitmap": 29
+   },
+   "strategies": {
+    "raw4z": 22,
+    "tables": 13,
+    "raw4": 1
+   },
+   "weights": 88083456
+  },
+  {
+   "family": "shared_expert",
+   "bf16_bytes": 9535488,
+   "packed_bytes": 3024,
+   "ratio": 0.00031713112113402063,
+   "bits_per_weight": 0.00507409793814433,
+   "entropy_bits_per_weight": -0.0,
+   "tables": 96,
+   "methods": {
+    "delta": 0,
+    "rle": 96,
+    "rules": 0,
+    "bitmap": 0
+   },
+   "strategies": {
+    "tables": 96
+   },
+   "weights": 4767744
+  },
+  {
+   "family": "router_gate",
+   "bf16_bytes": 3145728,
+   "packed_bytes": 364650,
+   "ratio": 0.11591911315917969,
+   "bits_per_weight": 1.854705810546875,
+   "entropy_bits_per_weight": 2.647996265717785,
+   "tables": 0,
+   "methods": {
+    "delta": 0,
+    "rle": 0,
+    "rules": 0,
+    "bitmap": 0
+   },
+   "strategies": {
+    "raw4z": 24
+   },
+   "weights": 1572864
+  },
+  {
+   "family": "norms",
+   "bf16_bytes": 200704,
+   "packed_bytes": 34081,
+   "ratio": 0.16980727838010204,
+   "bits_per_weight": 2.7169164540816326,
+   "entropy_bits_per_weight": 3.515293697830746,
+   "tables": 15,
+   "methods": {
+    "delta": 13,
+    "rle": 0,
+    "rules": 0,
+    "bitmap": 2
+   },
+   "strategies": {
+    "raw4z": 48,
+    "tables": 1
+   },
+   "weights": 100352
+  }
+ ],
+ "total_bf16_bytes": 3776331392,
+ "total_packed_bytes": 520704369,
+ "ratio": 0.13788630153145204,
+ "bits_per_weight": 2.2061808245032326,
+ "cap_mb": 600.0,
+ "under_cap": true,
+ "decode": {
+  "mb_per_s": 117.92883249851894,
+  "tensors": 1,
+  "bf16_covered": 1017118720,
+  "seconds": 8.624851942062378
+ },
+ "peak_rss_gb": 1.072788
+}

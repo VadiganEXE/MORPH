@@ -16,7 +16,7 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, "/home/z/my-project/morph")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from morph_common import load_config, save_json  # noqa
 
 OUT = "/home/z/my-project/morph_out"

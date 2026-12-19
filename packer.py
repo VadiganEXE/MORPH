@@ -22,7 +22,7 @@ import zipfile
 
 import numpy as np
 
-sys.path.insert(0, "/home/z/my-project/morph")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from code_tables import decode_tensor_codes, decode_tensor_weights, encode_tensor  # noqa
 from morph_common import TensorStore, load_config, quantize_mxfp4, save_json  # noqa
 
