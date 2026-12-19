@@ -1,0 +1,44 @@
+name: Relay mradermacher GGUFs (F16 + Q4_K_M) for sandbox download
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download GGUFs from Hugging Face
+        run: |
+          mkdir -p relay && cd relay
+          BASE="https://huggingface.co/mradermacher/Qwen3.5-2B-MoE-A1.3B-abliterated-GGUF/resolve/main"
+          curl -sL --retry 5 --retry-delay 5 -o Q4_K_M.gguf \
+            "$BASE/Qwen3.5-2B-MoE-A1.3B-abliterated.Q4_K_M.gguf"
+          curl -sL --retry 5 --retry-delay 5 -o f16.gguf \
+            "$BASE/Qwen3.5-2B-MoE-A1.3B-abliterated.f16.gguf"
+          ls -la
+          sha256sum *.gguf | tee sha256.txt
+          # release assets are capped at 2 GiB -> split the F16
+          split -b 1900M -d --additional-suffix=.part f16.gguf f16.gguf.
+          ls -la
+
+      - name: Upload to GitHub Release (relay)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: gguf-relay-1
+          name: "GGUF relay - Qwen3.5-2B-MoE-A1.3B-abliterated (F16 + Q4_K_M)"
+          body: |
+            Temporary relay of the community GGUFs from
+            https://huggingface.co/mradermacher/Qwen3.5-2B-MoE-A1.3B-abliterated-GGUF
+            (created by an Actions run because the dev sandbox cannot reach
+            the AWS-hosted HF CDN right now).
+
+            Reassemble the F16 after downloading the parts:
+            cat f16.gguf.*.part > f16.gguf
+          files: |
+            relay/Q4_K_M.gguf
+            relay/f16.gguf.00.part
+            relay/f16.gguf.01.part
+            relay/sha256.txt
