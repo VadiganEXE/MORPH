@@ -54,15 +54,17 @@ jobs:
           dl f16-structural-compare.log hfrepo/evidence/f16-structural-compare.log
           dl f16-native-rebuilt.gguf.sha256 f16-native-rebuilt.gguf.sha256
           ls -la
-          dlparts f16-native.pack hfrepo/native/f16/native.pack
-          dlparts f16-native-rebuilt.gguf hfrepo/native/rebuilt/f16-rebuilt.gguf
-          sha256sum -c f16-native.pack.sha256 || true
-          sha256sum -c f16-native-rebuilt.gguf.sha256 || true
-          # q4 pack + rebuilt already assembled above -> move
-          mv q4-native.pack hfrepo/native/q4/native.pack
-          mv q4-native-rebuilt.gguf hfrepo/native/rebuilt/q4-rebuilt.gguf
+          # assemble ALL big artifacts in cwd, verify sha256, THEN move
+          dlparts f16-native.pack f16-native.pack
+          dlparts f16-native-rebuilt.gguf f16-native-rebuilt.gguf
           sha256sum -c q4-native.pack.sha256
           sha256sum -c q4-native-rebuilt.gguf.sha256
+          sha256sum -c f16-native.pack.sha256
+          sha256sum -c f16-native-rebuilt.gguf.sha256
+          mv q4-native.pack hfrepo/native/q4/native.pack
+          mv q4-native-rebuilt.gguf hfrepo/native/rebuilt/q4-rebuilt.gguf
+          mv f16-native.pack hfrepo/native/f16/native.pack
+          mv f16-native-rebuilt.gguf hfrepo/native/rebuilt/f16-rebuilt.gguf
           tar xzf q4-chat-equivalence.tgz
           mv chats_q4 hfrepo/evidence/chats_q4
           tar xzf f16-chat-equivalence.tgz 2>/dev/null && mv chats_f16 hfrepo/evidence/chats_f16 || true
