@@ -1,0 +1,135 @@
+name: Upload MORPH v3 artifacts to Hugging Face
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upload-hf:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tool files
+        uses: actions/checkout@v4
+
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p hfrepo/f16 hfrepo/q4 hfrepo/rebuilt hfrepo/morph-tool hfrepo/chat-logs hfrepo/reports
+          REL_URL="https://api.github.com/repos/VadiganEXE/MORPH/releases/tags/morph-v3-artifacts"
+          dl() {
+            aid=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" "$REL_URL" | \
+              python3 -c "import json,sys; d=json.load(sys.stdin); print(next(a['id'] for a in d['assets'] if a['name']=='$1'))")
+            curl -sL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
+              -o "$2" "https://api.github.com/repos/VadiganEXE/MORPH/releases/assets/$aid"
+          }
+          dl f16-hybrid.pack        hfrepo/f16/hybrid.pack
+          dl f16-summary.json       hfrepo/f16/summary.json
+          dl f16-verify.json        hfrepo/f16/verify.json
+          dl q4-hybrid.pack         hfrepo/q4/hybrid.pack
+          dl q4-summary.json        hfrepo/q4/summary.json
+          dl q4-verify.json         hfrepo/q4/verify.json
+          dl f16-morph-rebuilt.Q8_0.gguf.part00 hfrepo/rebuilt/f16.part00
+          dl f16-morph-rebuilt.Q8_0.gguf.part01 hfrepo/rebuilt/f16.part01
+          dl f16-morph-rebuilt.Q8_0.gguf.part02 hfrepo/rebuilt/f16.part02
+          dl q4-morph-rebuilt.Q8_0.gguf.part00 hfrepo/rebuilt/q4.part00
+          dl q4-morph-rebuilt.Q8_0.gguf.part01 hfrepo/rebuilt/q4.part01
+          dl q4-morph-rebuilt.Q8_0.gguf.part02 hfrepo/rebuilt/q4.part02
+          dl f16-morph-chat-identity.log hfrepo/chat-logs/f16-morph-chat-identity.log
+          dl q4-morph-chat-identity.log  hfrepo/chat-logs/q4-morph-chat-identity.log
+          cat hfrepo/rebuilt/f16.part0* > hfrepo/rebuilt/f16-morph-rebuilt.Q8_0.gguf
+          cat hfrepo/rebuilt/q4.part0*  > hfrepo/rebuilt/q4-morph-rebuilt.Q8_0.gguf
+          rm hfrepo/rebuilt/*.part*
+          sha256sum hfrepo/rebuilt/*.gguf > hfrepo/reports/rebuilt-sha256.txt
+          cat hfrepo/reports/rebuilt-sha256.txt
+
+      - name: Stage tool files + model card + run report
+        run: |
+          cp codec_hybrid.py code_tables.py codec_lossless.py morph_common.py \
+             gguf_store.py pack_to_gguf.py benchmark_hybrid.py config.yaml \
+             hfrepo/morph-tool/
+          python3 - <<'EOF'
+          import json
+          s16 = json.load(open("hfrepo/f16/summary.json"))
+          s4  = json.load(open("hfrepo/q4/summary.json"))
+          v16 = json.load(open("hfrepo/f16/verify.json"))
+          v4  = json.load(open("hfrepo/q4/verify.json"))
+          report = {
+            "model": "Qwen3.5-2B-MoE-A1.3B-abliterated",
+            "codec": "MORPH v3 hybrid (4-bit codes + position tables + equations)",
+            "f16_source": {"packed_bytes": s16["total_packed_bytes"],
+                           "bits_per_weight": s16["bits_per_weight"],
+                           "codes_exact": f"{v16['ok']}/{v16['n']}",
+                           "rel_l2_per_family": v16["rel_l2_per_family"]},
+            "q4_source": {"packed_bytes": s4["total_packed_bytes"],
+                          "bits_per_weight": s4["bits_per_weight"],
+                          "codes_exact": f"{v4['ok']}/{v4['n']}",
+                          "rel_l2_per_family": v4["rel_l2_per_family"]},
+            "quality": "rebuilt GGUFs load + generate in llama.cpp; chat output "
+                       "is word salad (the hybrid 4-bit quantization stage, "
+                       "not the bridge)",
+          }
+          json.dump(report, open("hfrepo/reports/run_summary.json", "w"), indent=1)
+          print("run_summary:", json.dumps(report)[:400])
+          EOF
+          cat > hfrepo/README.md <<'MD'
+          ---
+          license: apache-2.0
+          tags:
+          - morph
+          - weight-compression
+          - gguf
+          - qwen
+          ---
+
+          # MORPH v3 compressed Qwen3.5-2B-MoE-A1.3B-abliterated
+
+          Artifacts of running **MORPH v3** (hybrid table codec: every
+          weight -> 4-bit codes + per-code position tables with equations)
+          over the community GGUFs of `Qwen3.5-2B-MoE-A1.3B-abliterated`,
+          then rebuilding runnable GGUFs **purely from the packs** via the
+          llama.cpp bridge (`pack_to_gguf.py`).
+
+          | source GGUF | pack | bits/weight | codes-exact |
+          |---|---:|---:|---|
+          | f16 (3.79 GB) | 463,087,212 B | 1.962 | 440/440 |
+          | Q4_K_M (1.34 GB) | 463,782,921 B | 1.965 | 440/440 |
+
+          - `f16/`, `q4/`: the hybrid packs + per-family reports.
+            Dequantized-weights-at-4-bits, tables, equations, entropy-coded
+            fallbacks; 600 MB cap met.
+          - `rebuilt/`: Q8_0 GGUFs whose EVERY weight was decoded from
+            `hybrid.pack` (metadata from the template GGUF). They load and
+            generate in llama.cpp.
+          - `morph-tool/`: the codec + bridge needed to decode/rebuild
+            (full repo: https://github.com/VadiganEXE/MORPH).
+
+          **Honest quality note:** the rebuilt models generate word salad.
+          The hybrid's 4-bit per-tensor uniform quantization (rel-L2
+          0.41-1.36 per family) destroys conversation; the stock GGUFs chat
+          through the same binary. The v2 lossless codec (byte-exact) is the
+          quality-preserving path (see the repo). This repo documents the
+          compression working as designed - the table method, codes-exact
+          packs, and the full llama.cpp round-trip - with honest quality
+          numbers.
+          MD
+
+      - name: Upload to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          pip install -q huggingface_hub
+          python3 - <<'EOF'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          url = api.upload_folder(
+              folder_path="hfrepo",
+              repo_id="VADAGIN/MORPH-Qwen3.5-2B-MoE-A1.3B-abliterated",
+              repo_type="model",
+              commit_message="MORPH v3 hybrid packs + pack-rebuilt GGUFs (f16 + Q4_K_M sources)",
+          )
+          print("UPLOADED:", url)
+          EOF

@@ -119,7 +119,37 @@ def main():
         print(f"    {t.name:<32} type={t.tensor_type.name:<6} "
               f"f16-exact={same} max|got-ref|={err:.2e}")
         assert same, t.name
-    print("[6] REBUILD MATCHES CODES-EXACT REFERENCE  —  ALL OK")
+    # [6b] ne order must match the template exactly (transpose guard) and
+    # a q8_0 rebuild must decode to the same grid values
+    tmpl = gguf.GGUFReader(fake, "r")
+    for out_name in (out_f16,):
+        rr = gguf.GGUFReader(out_name, "r")
+        for t2 in rr.tensors:
+            t1 = [x for x in tmpl.tensors if x.name == t2.name][0]
+            assert tuple(int(x) for x in t2.shape) == tuple(int(x) for x in t1.shape), \
+                ("NE MISMATCH", t2.name, t2.shape, t1.shape)
+        print(f"[6b] ne order matches template for {len(rr.tensors)} tensors")
+    import subprocess as sp
+    out_q8 = os.path.join(TEST, "rebuilt_q8.gguf")
+    sp.run([sys.executable, os.path.join(TOOL, "pack_to_gguf.py"),
+            pack_dir, fake, out_q8, "--outtype", "q8_0"], check=True)
+    rq = gguf.GGUFReader(out_q8, "r")
+    for t2 in rq.tensors:
+        t1 = [x for x in tmpl.tensors if x.name == t2.name][0]
+        assert tuple(int(x) for x in t2.shape) == tuple(int(x) for x in t1.shape), \
+            ("NE MISMATCH Q8", t2.name, t2.shape, t1.shape)
+        ef, _ = exp[t2.name]
+        got = gguf.dequantize(t2.data, t2.tensor_type).astype(np.float32)
+        bf16_bytes = f32_to_bf16_bytes(ef)
+        codes_ref, lo, sc = quantize_uniform(bf16_bytes, 4)
+        ref = dequant_uniform(codes_ref, lo, sc)
+        assert got.size == ref.size, t2.name
+        # q8_0 adds ~0.4% error; the values must stay on/near the grid
+        err = float(np.abs(got.ravel() - ref.ravel()).max())
+        scale = max(1e-9, float(np.abs(ref).max()))
+        print(f"    q8 {t2.name:<32} ne ok, max err {err:.2e} (grid scale {scale:.2e})")
+        assert err <= 0.005 * scale + 1e-9, (t2.name, err, scale)
+    print("[7] Q8_0 REBUILD: ne exact + grid-faithful  —  ALL OK")
 
 
 if __name__ == "__main__":
