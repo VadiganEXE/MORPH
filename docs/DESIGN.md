@@ -85,196 +85,49 @@ If a format is unsupported it must be reported; it must never be silently conver
 
 ## 5. Four-Level Architecture
 
-The representation is organized into four levels. Storage is universal; execution is architecture-specific.
+See prior sections. Composition rule remains **positional arithmetic**; digit lives in the table ID.
 
-### 5.1 Global Component Dictionary
+### Tensor representation states (see docs/NATIVE.md)
 
-Unique numerical components and their positional identities.
+| State | Meaning |
+|-------|---------|
+| Verification | Native payload retained temporarily |
+| Table-native | Tables alone reconstruct exactly |
+| Unsupported | Cannot table-encode yet |
 
-- Shared across models when the component + place are identical.
-- Table ID encodes both the digit/component and its place (leading zeros are meaningful).
-- Examples: `1`, `01`, `001`, `5`, `05`, `005`, `8`, `08`, `-5`, `-1`.
-
-### 5.2 Layer Definitions and Composition Rule (Frozen)
-
-Rules that describe how components combine to form an exact numerical value.
-
-Each table must identify:
-
-- Its numerical component
-- Its positional significance
-- Its occurrence information
-- Its composition rule with other tables
-- Its applicable model / expert / tensor / region
-
-**Composition rule (frozen):**  
-When multiple tables claim the **same coordinate**, those components belong to the **same weight**. They combine by **positional arithmetic**.
-
-- The digit (or component value) is carried by the **table ID** itself (`1`, `02`, `004`, `0003`, `05`, …).
-- The place is also carried by the table ID (leading zeros / identifier structure).
-- Overlap at a coordinate is expected and required; it is how a multi-place number is assembled.
-
-Example: tables `1`, `02`, `004`, and `0003` all claim the same coordinate.
-
-| Table ID | Digit | Place significance (from ID) |
-|----------|-------|------------------------------|
-| `1`      | 1     | first integer position       |
-| `02`     | 2     | second integer position      |
-| `004`    | 4     | first fractional position    |
-| `0003`   | 3     | second fractional position   |
-
-Together they define the exact value at that coordinate (subject to the two-digit marker rule when a second-integer-position table is present). There is no separate bit-field overlay step; the value is the positional composition of the digits named by the tables that hit the coordinate.
-
-The structural marker `11` (see §6.2) is the only exception: when present on a second-integer-position table it signals integer width; the digit itself remains the one named by that table’s ID.
-
-### 5.3 Occurrence Maps
-
-Model-specific mappings:
-
-```
-Model → expert → tensor → coordinate
-```
-
-Occurrence maps remain model-specific even when the global component dictionary is shared. Two models can reuse identical tables without sharing tensor coordinates.
-
-Zeros are not silently dropped. If a zero occupies a place that affects value or decimal placement, it has its own table entry so its position is known. A table whose component is zero still records the coordinates of those zeros; the position of the last relevant zero is significant, exactly as for any other digit.
-
-### 5.4 Architecture-Specific Execution Plan
-
-The way tables are grouped, traversed, and evaluated depends on the model’s tensor formats and scale architecture. The storage format is independent of the execution format; the execution plan can be changed without rewriting the stored model.
-
-See `docs/EXECUTION.md` for strategies, the execution compiler, and tile layouts.
+Permanent artifact = tables + metadata only.
 
 ---
 
-## 6. Positional Table Rules (Frozen Core)
+## 6. Positional Table Rules (Extended Grammar)
 
-### 6.1 Table Identity and Occurrence
+### 6.1 Integer width
+
+| Width | Places | Marker payload | Fractional places start at |
+|-------|--------|----------------|----------------------------|
+| 1 | place 0 | none | 2 |
+| 2 | place 0 (tens), place 1 (units) | `11` on place 1 | 2 |
+| 3 | place 0 (hundreds), place 1 (tens), place 2 (units) | `111` on place 1; `int` on place 2 | 3 |
+
+- Width 1 and 2 semantics are unchanged from the original freeze.
+- Width 3 enables the full INT8 range (−128…127).
+- Marker `11` / `111` is structural; never interpreted as ordinary digit-1 runs.
+- Negatives appear only on the leading integer digit (place 0).
+
+### 6.2 Table identity and occurrence
 
 - Every numerical component + place gets its own table.
-- The ordinary component value is identified by the table itself; it is not repeated per occurrence.
-- Occurrences ultimately aim for bit-level (or compact index) representation.
+- Occurrences ultimately aim for bit-level representation.
+- Zeros that affect width or decimal placement are recorded.
 
-### 6.2 Structural 11 Marker and Decimal Placement
+### 6.3 Binary exactness
 
-Example for **25.47** / **15.40**:
-
-| Component                  | Table ID | What is recorded at the coordinate |
-|----------------------------|----------|------------------------------------|
-| First integer position     | `2` or `1` | ordinary presence (1 bit)        |
-| Second integer position    | `05`     | structural marker **11**           |
-| First fractional position  | `4`      | ordinary presence                  |
-| Further fractional zeros   | zero tables | presence so position is not lost |
-
-Rules:
-
-1. Table ID carries digit identity and place.
-2. When the second integer position is used, the occurrence payload in that table is the structural marker `11`. The marker means “two-digit integer”; the digit itself is already known from the table ID.
-3. If no second-integer-position table claims the coordinate, the decimal point is placed after the first integer digit.
-4. The marker `11` is never interpreted as two ordinary digit-1 occurrences.
-5. Negatives appear only on the leading integer digit.
-
-### 6.3 Binary Exactness
-
-The Numerical Representation Layer does **not** start from a decimal rendering of a Python float. It starts from the raw payload supplied by the Model Layer / format adapter. Decimal decomposition alone cannot guarantee bit-exact reconstruction of arbitrary binary formats. Unsupported formats are reported, never silently converted.
+The Numerical Representation Layer starts from the raw payload supplied by the Model Layer / format adapter when available. Decimal decomposition is exact within the declared place budget; values outside the budget raise `UnsupportedPrecisionError`.
 
 ---
 
-## 7. Scale Association Hierarchy
+## 7–12
 
-Scales are first-class and use the same component-table representation. Their relationship to weights is described by explicit association metadata, not by an assumed fixed block size.
+Scale associations, direct execution goals, implementation layers, priorities, restrictions, and acceptance criteria remain as previously specified. Encoding/execution/reconstruction remain separate capabilities.
 
-```text
-ScaleAssociation {
-    tensor_id
-    scale_table_id
-    scale_format
-    coordinate_domain
-    grouping_dimensions
-    group_shape
-    group_stride
-    mapping
-    composition_order
-}
-```
-
-This structure supports:
-
-- No scales (Architecture A)
-- One scale per block of any size (Architecture B)
-- Hierarchical or irregular grouped scales (Architecture C)
-
-A scale may cover 16, 32, 64, 128, or any other number of weights, including multidimensional and irregular groupings. The association tells the execution engine which weights the scale governs and in what order composition occurs.
-
-Do not flatten hierarchical scale relationships into a single assumed scale.
-
----
-
-## 8. Direct Execution Goal
-
-The long-term objective is to evaluate
-
-```text
-y_i = Σ_j x_j W_ij
-```
-
-(and the block-scaled analogue) directly from tables without materializing a full weight matrix.
-
-For block-scaled forms:
-
-```text
-y_i = Σ_b s_b ( Σ_{j ∈ b} x_j q_ij )
-```
-
-the inner accumulation can occur before the shared scale is applied, enabling reuse of the scale operation.
-
-Execution is produced by a compiler that turns the serialized tables into architecture-specific plans (dense tile traversal, sparse occurrence traversal, bit-plane composition, shared-scale accumulation, tile-local lookup, etc.). Plans may be cached. Storage format and execution format remain independent.
-
-**Performance note:** Compact storage does not automatically yield fast execution. Random table lookups can be slower than optimized native GEMM. Winning requires contiguous tile-local data, coalesced access, component reuse, fused composition/scale/accumulation, and no unnecessary format conversions. Benchmarks against native kernels are mandatory before any performance claims.
-
----
-
-## 9. Three Implementation Layers (Mapping to the Four-Level Architecture)
-
-| Implementation Layer              | Corresponds to                          |
-|-----------------------------------|-----------------------------------------|
-| Model Layer                       | Inventory + format adapters             |
-| Numerical Representation Layer    | Global dictionary + layer definitions + occurrence maps + serialization |
-| Execution Layer                   | Architecture-specific execution plans and kernels |
-
-Exact representation and reconstruction must be proven before execution optimizations are pursued.
-
----
-
-## 10. Phase 1 Priorities (Ordered)
-
-1. ~~Freeze the composition rule~~ — **done** (positional arithmetic; digit in table ID).
-2. Complete the encoding test suite (`docs/ENCODING_TESTS.md`) and make it green under the frozen table rules.
-3. Define serialization format and versioning.
-4. Implement scale association metadata and prove scale–value associations survive round-trip.
-5. Implement a CPU reference executor that computes directly from tables.
-6. Only then: tile compiler, benchmarks against conventional tensors, and later GPU kernels.
-
----
-
-## 11. Important Restrictions
-
-- No FP32-only architecture
-- No mandatory dequantization
-- No forced conversion to another dtype
-- No lossy approximation
-- No conventional quantization / SVD / LoRA substitute
-- No storage-reduction claims before measuring the complete serialized model
-- No direct-compute claims before benchmarking the complete execution path
-- No silently ignored tensors or metadata
-- Storage format must remain independent of any particular execution kernel
-
----
-
-## 12. Final Acceptance Criterion
-
-MORPH must be a lossless, format-agnostic representation of an entire model.
-
-The input model — whether it contains full-precision weights, quantized weights, packed low-bit values, block scales, or mixed formats — must be representable and exactly reconstructable.
-
-The positional table architecture remains the core. Direct computation from that representation is the eventual execution objective; correctness of the complete representation comes first.
+**Phase priority:** establish Table-native exactness across complete native formats before storage optimization or execution kernels.
