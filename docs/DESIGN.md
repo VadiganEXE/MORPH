@@ -11,7 +11,7 @@ MORPH must represent everything necessary to:
 1. Reconstruct the original model **exactly** (bit-identical where the format defines bits).
 2. Eventually execute directly from the MORPH representation without first materializing conventional weight tensors.
 
-This document supersedes the previous provisional design.
+This document supersedes previous provisional designs.
 
 ---
 
@@ -40,15 +40,7 @@ Required inventory categories:
 
 MORPH must accept models regardless of their existing numerical format.
 
-Examples (not exhaustive):
-
-- FP32, FP16, BF16
-- FP8 variants (E4M3, E5M2, …)
-- INT8, INT4
-- FP4 and other FPx4 variants
-- MXFP4, NVFP4
-- Block-scaled and group-scaled formats
-- Future formats via extensible input adapters
+Examples (not exhaustive): FP32, FP16, BF16, FP8 (E4M3/E5M2), INT8, INT4, FP4, MXFP4, NVFP4, block-scaled and group-scaled formats, and future formats via extensible adapters.
 
 **Restrictions:**
 
@@ -58,27 +50,20 @@ Examples (not exhaustive):
 
 ---
 
-## 3. Scales and Quantization Information Are First-Class
+## 3. Why the Representation Is Expected to Be Compact
 
-Scales are first-class numerical components of MORPH.
+In a conventional tensor every element costs its full storage width (2 bytes for FP16, 1 byte for INT8, etc.).
 
-The representation must support:
+MORPH inverts this:
 
-- Global scales
-- Per-channel scales
-- Per-group scales
-- Per-block scales
-- Hierarchical scales
-- Scale tensors that themselves use different numerical formats
-- Zero-points and other quantization parameters
+- Every distinct **digit + place** combination becomes one shared table (`1`, `01`, `001`, `5`, `05`, `005`, `8`, `08`, `-5`, …).
+- Inside each table only the **coordinates** where that component appears are stored.
+- Each occurrence can ultimately be reduced to a single bit (or a compact index) rather than a full numeric value.
+- Because the same digit at the same place is common across a model, one table serves many locations.
 
-Every scale must retain its association with the values it governs.
+The original format still matters for how the Model Layer extracts components, but once the data is in tables the dominant storage cost is the occurrence information, not the source element width. Metadata and table headers add overhead, yet the design targets roughly an 8× reduction (or better) relative to naïve per-element storage once occurrences are bit-packed.
 
-Example: an MXFP4 tensor must not be represented as FP4 codes alone. Its associated block scales and scale encoding must also be represented inside the same MORPH system.
-
-Do not flatten hierarchical scale relationships into an assumed single scale.
-
-Scales themselves are encoded using the same positional-table system as any other numerical data.
+Negatives appear only on the leading integer digit; later places are never negative.
 
 ---
 
@@ -90,184 +75,180 @@ Given an input model M, MORPH encoding E(M), and reconstruction R:
 R(E(M)) must reproduce M exactly.
 ```
 
-Exactness means:
-
-- Identical numerical bit patterns
-- Identical packed low-bit codes
-- Identical scale representations
-- Identical quantization metadata
-- Identical tensor shapes and layouts
-- Identical model configuration and required auxiliary assets
-
-Where a format requires special packing, padding, or ordering, preserve it.
+Exactness means identical numerical bit patterns, packed codes, scale representations, quantization metadata, tensor shapes/layouts, model configuration, and required auxiliary assets.
 
 **Numerical closeness is never a substitute for exactness.**
 
-If an input format is unsupported, report it explicitly. Never silently convert it into a different format and claim lossless reconstruction.
+If a format is unsupported it must be reported; it must never be silently converted.
 
 ---
 
-## 5. Positional Table Architecture (Mandatory Core)
+## 5. Four-Level Architecture
 
-The existing MORPH positional concept remains mandatory and is refined as follows.
+The representation is organized into four levels. Storage is universal; execution is architecture-specific.
 
-### 5.1 Table Identity
+### 5.1 Global Component Dictionary
 
-- Every numerical component gets its own table.
-- Table identifiers encode both the numerical component and its positional significance.
-- Leading zeros in identifiers are meaningful (they distinguish place).
-- Tables are unified and stitched into one shared collection.
-- Boundaries and tensor associations are explicit.
+Unique numerical components and their positional identities.
 
-### 5.2 Occurrence Data
+- Shared across models when the component + place are identical.
+- Table ID encodes both the digit/component and its place (leading zeros are meaningful).
+- Examples: `1`, `01`, `001`, `5`, `05`, `005`, `8`, `08`, `-5`, `-1`.
 
-A table stores the positions (coordinates) at which its component occurs, together with any structural payload required by that position (see §5.3).
+### 5.2 Layer Definitions
 
-The ordinary numerical component value is **not** repeated for every occurrence; it is identified by the table itself.
+Rules that describe how components combine to form an exact numerical value.
 
-### 5.3 Structural 11 Marker, Digit Identity, and Decimal Placement (Frozen)
+Each table must identify:
 
-#### Example: 25.47
+- Its numerical component
+- Its positional significance
+- Its occurrence information
+- Its **composition rule** with other tables
+- Its applicable model / expert / tensor / region
+
+Composition rules are mathematical and explicit. They are not left to implementation-specific interpretation. Possible rule families include:
+
+- Positional arithmetic (digit × place-value, summed)
+- Bit-field overlay (components are fields that reconstruct the original bit pattern)
+- Codebook selection
+- Other exact, deterministic composition functions
+
+**Open decision (must be frozen before kernel design):**  
+When multiple tables claim the same weight coordinate, do they combine through positional arithmetic, or do they overlay bit-level components that are then interpreted as the original numerical format?  
+This choice determines the reconstruction algorithm, the execution kernel, and whether accumulation can occur without first composing the complete numerical value.
+
+### 5.3 Occurrence Maps
+
+Model-specific mappings:
+
+```
+Model → expert → tensor → coordinate
+```
+
+Occurrence maps remain model-specific even when the global component dictionary is shared. Two models can reuse identical tables without sharing tensor coordinates.
+
+Zeros are not silently dropped. If a zero occupies a place that affects value or decimal placement, it has its own table entry so its position is known. A table whose component is zero still records the coordinates of those zeros; the position of the last relevant zero is significant, exactly as for any other digit.
+
+### 5.4 Architecture-Specific Execution Plan
+
+The way tables are grouped, traversed, and evaluated depends on the model’s tensor formats and scale architecture. The storage format is independent of the execution format; the execution plan can be changed without rewriting the stored model.
+
+See `docs/EXECUTION.md` (to be written) for strategies, the execution compiler, and tile layouts.
+
+---
+
+## 6. Positional Table Rules (Frozen Core)
+
+### 6.1 Table Identity and Occurrence
+
+- Every numerical component + place gets its own table.
+- The ordinary component value is identified by the table itself; it is not repeated per occurrence.
+- Occurrences ultimately aim for bit-level (or compact index) representation.
+
+### 6.2 Structural 11 Marker and Decimal Placement
+
+Example for **25.47** / **15.40**:
 
 | Component                  | Table ID | What is recorded at the coordinate |
 |----------------------------|----------|------------------------------------|
-| First integer position     | `2`      | ordinary occurrence of digit 2     |
+| First integer position     | `2` or `1` | ordinary presence (1 bit)        |
 | Second integer position    | `05`     | structural marker **11**           |
-| First fractional position  | `4`      | ordinary occurrence of digit 4     |
-| Second fractional position | `07`     | ordinary occurrence of digit 7     |
+| First fractional position  | `4`      | ordinary presence                  |
+| Further fractional zeros   | zero tables | presence so position is not lost |
 
-Key rules:
+Rules:
 
-1. **Table ID** identifies the numerical component **and** its positional significance.  
-   - `2`   = digit 2 at the first integer position.  
-   - `05`  = digit 5 at the second integer position (the leading zero marks “second integer position”).  
-   - `4`   = digit 4 at the first fractional position.  
-   - `07`  = digit 7 at the second fractional position.
+1. Table ID carries digit identity and place.
+2. When the second integer position is used, the occurrence payload in that table is the structural marker `11`. The marker means “two-digit integer”; the digit itself is already known from the table ID.
+3. If no second-integer-position table claims the coordinate, the decimal point is placed after the first integer digit.
+4. The marker `11` is never interpreted as two ordinary digit-1 occurrences.
+5. Negatives appear only on the leading integer digit.
 
-2. **When the second integer position is used**, the occurrence recorded in that table is the structural marker **11**, not an ordinary digit occurrence.  
-   The marker tells the decoder “this coordinate has a two-digit integer; the digit identity is already given by the table ID (`05` means the units digit is 5).”
+### 6.3 Binary Exactness
 
-3. **If there is no entry in any second-integer-position table for a coordinate**, the decoder places the decimal point after the first integer digit.
-
-4. The marker `11` is a distinct structural symbol. It is never interpreted as two ordinary occurrences of the digit 1.
-
-#### How the three critical questions are answered
-
-**Digit identity when the occurrence is the marker 11**  
-The table ID itself carries the digit.  
-For the second integer position of 25.47 the table is `05`. The occurrence payload is the marker `11`.  
-The decoder therefore knows: “units digit = 5, and the integer width is two digits.”  
-There is no need to store the digit value again inside the occurrence.
-
-**Decimal placement / distinguishing 5, 05, 5.0, 0.5, 15, 15.5**
-
-| Value | Tables that claim the coordinate                          | Interpretation                          |
-|-------|-----------------------------------------------------------|-----------------------------------------|
-| 5     | `5`                                                       | one-digit integer, no fractional digits |
-| 05    | `0` (first int) + `05` with marker 11                     | two-digit integer whose tens digit is 0 |
-| 5.0   | `5` + explicit fractional zero tables if required by policy | one-digit integer + fractional zeros    |
-| 0.5   | `5` at first fractional place (table `05` or equivalent)  | zero integer part, fractional 5         |
-| 15    | `1` + `05` with marker 11                                 | two-digit integer 15                    |
-| 15.5  | `1` + `05` with marker 11 + `5` at first fractional place | two-digit integer + one fractional digit|
-
-Exact policy for whether trailing fractional zeros are emitted is part of the canonical representation (to be fixed in the test suite). The presence or absence of a second-integer-position table + marker is what distinguishes one-digit from two-digit integers.
-
-**Binary exactness (FP16, BF16, FP32, FP8, INT4, MXFP4, …)**
-
-Decimal positional decomposition of a value that has already been converted to a Python float **cannot** guarantee bit-exact reconstruction of arbitrary binary formats.
-
-Therefore the Numerical Representation Layer does **not** start from a decimal rendering of a float. It starts from the **raw payload** supplied by the Model Layer / format adapter:
-
-- For IEEE-like formats the adapter may expose the bit pattern (sign, exponent, mantissa fields) or a lossless digitization in a chosen radix that covers the format exactly.
-- For packed low-bit formats (INT4, FP4, MXFP4, …) the adapter exposes the packed codes and the associated scale/zero-point tensors without dequantizing.
-- The positional tables then operate on those native components (or on a lossless intermediate that the adapter defines).
-
-If a lossless mapping from a given format into the positional table system has not yet been defined, the format is listed as **unsupported** and must not be silently converted.
-
-This is the only way the exact-reconstruction requirement in §4 can be satisfied for mixed-format models.
-
-### 5.4 Integer Width and Decimal Position Are Explicit
-
-Integer width and the location of the decimal point are determined solely by which tables claim a coordinate and by the presence or absence of the structural marker. They are never inferred from a floating-point magnitude.
-
-### 5.5 Scales Use the Same System
-
-Scale values, zero-points, and any other numerical metadata enter the **same** unified table collection. They are not stored in a separate conventional compression system.
-
-### 5.6 Prohibited Substitutes
-
-Do not replace the positional table architecture with conventional quantization, SVD, LoRA, codebooks, or any other unrelated representation.
+The Numerical Representation Layer does **not** start from a decimal rendering of a Python float. It starts from the raw payload supplied by the Model Layer / format adapter. Decimal decomposition alone cannot guarantee bit-exact reconstruction of arbitrary binary formats. Unsupported formats are reported, never silently converted.
 
 ---
 
-## 6. Three Architectural Layers
+## 7. Scale Association Hierarchy
 
-### A. Model Layer
+Scales are first-class and use the same component-table representation. Their relationship to weights is described by explicit association metadata, not by an assumed fixed block size.
 
-Responsible for representing the complete model:
+```text
+ScaleAssociation {
+    tensor_id
+    scale_table_id
+    scale_format
+    coordinate_domain
+    grouping_dimensions
+    group_shape
+    group_stride
+    mapping
+    composition_order
+}
+```
 
-- Model configuration
-- Tensor inventory
-- Tensor relationships
-- Tensor metadata (shape, stride, layout, dtype/format identifier)
-- Tokenizer and auxiliary assets
-- Format identification
+This structure supports:
 
-See `docs/MODEL_LAYER.md` for the inventory schema and format-adapter contract.
+- No scales (Architecture A)
+- One scale per block of any size (Architecture B)
+- Hierarchical or irregular grouped scales (Architecture C)
 
-### B. Numerical Representation Layer
+A scale may cover 16, 32, 64, 128, or any other number of weights, including multidimensional and irregular groupings. The association tells the execution engine which weights the scale governs and in what order composition occurs.
 
-Responsible for MORPH’s actual positional representation:
-
-- Unified tables
-- Table identifiers
-- Occurrence positions and structural markers
-- Scale and zero-point representation
-- Tensor boundaries
-- Serialization and versioning
-
-### C. Execution Layer
-
-Reserved for future direct computation from tables without reconstructing dense weight tensors.
-
-Do not implement speculative execution optimizations before exact representation and reconstruction are proven.
+Do not flatten hierarchical scale relationships into a single assumed scale.
 
 ---
 
-## 7. Phase 1 Deliverables (Corrected)
+## 8. Direct Execution Goal
 
-1. This design document (complete-model specification) — **updated**.
-2. Format-adapter interface — defined in `docs/MODEL_LAYER.md`.
-3. Complete model inventory and metadata schema — defined in `docs/MODEL_LAYER.md`.
-4. Definition of how scales and zero-points enter the unified table collection — pending.
-5. Serialization format and versioning — pending.
-6. Encoder and reconstruction architecture updated to the frozen table rules — pending (after tests).
-7. Exact round-trip tests for individual values and tensors — **next**.
-8. Tests for mixed numerical formats, packed low-bit data, and block-scaled formats — after 7.
-9. Tests proving scales remain associated with their values — after 7.
-10. Tests ensuring no model components are silently omitted — after Model Layer implementation.
-11. Documentation of unsupported formats and failure behavior — ongoing.
+The long-term objective is to evaluate
 
----
+```text
+y_i = Σ_j x_j W_ij
+```
 
-## 8. Required Validation Progression
+(and the block-scaled analogue) directly from tables without materializing a full weight matrix.
 
-Test progressively, comparing at bit-level granularity where the format defines bits:
+For block-scaled forms:
 
-1. Individual numerical values (including the distinctions in §5.3)
-2. Individual tensors
-3. Multiple tensors sharing unified tables
-4. Mixed-format tensor collections
-5. Block-scaled tensors
-6. Complete model reconstruction
+```text
+y_i = Σ_b s_b ( Σ_{j ∈ b} x_j q_ij )
+```
 
-Also verify model metadata, tensor inventory, and auxiliary assets.
+the inner accumulation can occur before the shared scale is applied, enabling reuse of the scale operation.
 
-No model-scale implementation until every supported value/tensor test reconstructs its original representation exactly.
+Execution is produced by a compiler that turns the serialized tables into architecture-specific plans (dense tile traversal, sparse occurrence traversal, bit-plane composition, shared-scale accumulation, tile-local lookup, etc.). Plans may be cached. Storage format and execution format remain independent.
+
+**Performance note:** Compact storage does not automatically yield fast execution. Random table lookups can be slower than optimized native GEMM. Winning requires contiguous tile-local data, coalesced access, component reuse, fused composition/scale/accumulation, and no unnecessary format conversions. Benchmarks against native kernels are mandatory before any performance claims.
 
 ---
 
-## 9. Important Restrictions
+## 9. Three Implementation Layers (Mapping to the Four-Level Architecture)
+
+| Implementation Layer              | Corresponds to                          |
+|-----------------------------------|-----------------------------------------|
+| Model Layer                       | Inventory + format adapters             |
+| Numerical Representation Layer    | Global dictionary + layer definitions + occurrence maps + serialization |
+| Execution Layer                   | Architecture-specific execution plans and kernels |
+
+Exact representation and reconstruction must be proven before execution optimizations are pursued.
+
+---
+
+## 10. Phase 1 Priorities (Ordered)
+
+1. Freeze the remaining open decision: positional arithmetic vs bit-field overlay.
+2. Complete the encoding test suite (`docs/ENCODING_TESTS.md`) and make it green under the frozen table rules.
+3. Define serialization format and versioning.
+4. Implement scale association metadata and prove scale–value associations survive round-trip.
+5. Implement a CPU reference executor that computes directly from tables.
+6. Only then: tile compiler, benchmarks against conventional tensors, and later GPU kernels.
+
+---
+
+## 11. Important Restrictions
 
 - No FP32-only architecture
 - No mandatory dequantization
@@ -277,29 +258,14 @@ No model-scale implementation until every supported value/tensor test reconstruc
 - No storage-reduction claims before measuring the complete serialized model
 - No direct-compute claims before benchmarking the complete execution path
 - No silently ignored tensors or metadata
+- Storage format must remain independent of any particular execution kernel
 
 ---
 
-## 10. Current Repository State
-
-Present on main:
-
-- `docs/DESIGN.md` (this document)
-- `docs/MODEL_LAYER.md`
-- Provisional `morph/` package (tables / encoder / reconstruction) that still reflects the older float-centric approach
-- `tests/test_two_digit_marker.py` (provisional)
-- Residual old Phase-0 files and `llama.cpp/` tree
-
-The provisional encoder will be replaced once the encoding test suite defined by this specification is in place and green.
-
----
-
-## 11. Final Acceptance Criterion
+## 12. Final Acceptance Criterion
 
 MORPH must be a lossless, format-agnostic representation of an entire model.
 
 The input model — whether it contains full-precision weights, quantized weights, packed low-bit values, block scales, or mixed formats — must be representable and exactly reconstructable.
 
-The positional table architecture remains the core of MORPH.
-
-Direct computation from that representation is the eventual execution objective; correctness of the complete representation comes first.
+The positional table architecture remains the core. Direct computation from that representation is the eventual execution objective; correctness of the complete representation comes first.
