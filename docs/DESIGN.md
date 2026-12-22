@@ -95,7 +95,7 @@ Unique numerical components and their positional identities.
 - Table ID encodes both the digit/component and its place (leading zeros are meaningful).
 - Examples: `1`, `01`, `001`, `5`, `05`, `005`, `8`, `08`, `-5`, `-1`.
 
-### 5.2 Layer Definitions
+### 5.2 Layer Definitions and Composition Rule (Frozen)
 
 Rules that describe how components combine to form an exact numerical value.
 
@@ -104,19 +104,28 @@ Each table must identify:
 - Its numerical component
 - Its positional significance
 - Its occurrence information
-- Its **composition rule** with other tables
+- Its composition rule with other tables
 - Its applicable model / expert / tensor / region
 
-Composition rules are mathematical and explicit. They are not left to implementation-specific interpretation. Possible rule families include:
+**Composition rule (frozen):**  
+When multiple tables claim the **same coordinate**, those components belong to the **same weight**. They combine by **positional arithmetic**.
 
-- Positional arithmetic (digit × place-value, summed)
-- Bit-field overlay (components are fields that reconstruct the original bit pattern)
-- Codebook selection
-- Other exact, deterministic composition functions
+- The digit (or component value) is carried by the **table ID** itself (`1`, `02`, `004`, `0003`, `05`, …).
+- The place is also carried by the table ID (leading zeros / identifier structure).
+- Overlap at a coordinate is expected and required; it is how a multi-place number is assembled.
 
-**Open decision (must be frozen before kernel design):**  
-When multiple tables claim the same weight coordinate, do they combine through positional arithmetic, or do they overlay bit-level components that are then interpreted as the original numerical format?  
-This choice determines the reconstruction algorithm, the execution kernel, and whether accumulation can occur without first composing the complete numerical value.
+Example: tables `1`, `02`, `004`, and `0003` all claim the same coordinate.
+
+| Table ID | Digit | Place significance (from ID) |
+|----------|-------|------------------------------|
+| `1`      | 1     | first integer position       |
+| `02`     | 2     | second integer position      |
+| `004`    | 4     | first fractional position    |
+| `0003`   | 3     | second fractional position   |
+
+Together they define the exact value at that coordinate (subject to the two-digit marker rule when a second-integer-position table is present). There is no separate bit-field overlay step; the value is the positional composition of the digits named by the tables that hit the coordinate.
+
+The structural marker `11` (see §6.2) is the only exception: when present on a second-integer-position table it signals integer width; the digit itself remains the one named by that table’s ID.
 
 ### 5.3 Occurrence Maps
 
@@ -134,7 +143,7 @@ Zeros are not silently dropped. If a zero occupies a place that affects value or
 
 The way tables are grouped, traversed, and evaluated depends on the model’s tensor formats and scale architecture. The storage format is independent of the execution format; the execution plan can be changed without rewriting the stored model.
 
-See `docs/EXECUTION.md` (to be written) for strategies, the execution compiler, and tile layouts.
+See `docs/EXECUTION.md` for strategies, the execution compiler, and tile layouts.
 
 ---
 
@@ -239,7 +248,7 @@ Exact representation and reconstruction must be proven before execution optimiza
 
 ## 10. Phase 1 Priorities (Ordered)
 
-1. Freeze the remaining open decision: positional arithmetic vs bit-field overlay.
+1. ~~Freeze the composition rule~~ — **done** (positional arithmetic; digit in table ID).
 2. Complete the encoding test suite (`docs/ENCODING_TESTS.md`) and make it green under the frozen table rules.
 3. Define serialization format and versioning.
 4. Implement scale association metadata and prove scale–value associations survive round-trip.
