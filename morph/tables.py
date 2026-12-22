@@ -1,41 +1,41 @@
-"""Core table data structures for MORPH Phase 1."""
+"""Core table data structures — matches frozen DESIGN.md."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple, Optional, Any, Iterable
-import json
+from typing import Dict, List, Tuple, Optional, Any
 
 Coord = Tuple[int, ...]
 
 
 @dataclass(frozen=True)
 class TableId:
-    """Immutable unique identifier for a numerical component table."""
-
     key: str
     digit: int
     place: int
-    is_marker: bool = False
 
     def __str__(self) -> str:
         return self.key
 
     @staticmethod
-    def from_key(key: str) -> "TableId":
-        """Parse a key such as '1', '01', '11', '-3', 'u5' into a TableId."""
-        if key == "11":
-            return TableId(key="11", digit=11, place=-1, is_marker=True)
+    def make(digit: int, place: int) -> "TableId":
+        if place < 0:
+            raise ValueError("place must be >= 0")
+        abs_d = abs(digit)
+        if abs_d > 9:
+            raise ValueError(f"digit must be single 0-9, got {digit}")
+        if digit < 0 and place != 0:
+            raise ValueError("negatives only on first integer position (place 0)")
 
-        # Units-of-two-digit integer (Phase 1 concrete form of second integer position)
-        if key.startswith("u") or key.startswith("-u"):
-            sign = -1 if key.startswith("-") else 1
-            digit_str = key.lstrip("-")[1:]  # after optional - and 'u'
-            if not digit_str.isdigit():
-                raise ValueError(f"Invalid units key: {key}")
-            digit = int(digit_str) * sign
-            # place = -2 is our internal tag for "integer units under two-digit rule"
-            return TableId(key=key, digit=digit, place=-2, is_marker=False)
+        key = ("0" * place) + str(abs_d)
+        if digit < 0:
+            key = "-" + key
+        return TableId(key=key, digit=digit, place=place)
+
+    @staticmethod
+    def from_key(key: str) -> "TableId":
+        if key == "11":
+            return TableId(key="11", digit=11, place=-1)
 
         sign = 1
         s = key
@@ -51,45 +51,49 @@ class TableId:
                 break
 
         if leading_zeros == len(s):
+            place = len(s) - 1
             digit = 0
-            # "0" → place 0, "00" → place 1, "000" → place 2, ...
-            place = max(0, leading_zeros - 1)
         else:
             digit_str = s[leading_zeros:]
-            if not digit_str.isdigit():
+            if not digit_str.isdigit() or len(digit_str) != 1:
                 raise ValueError(f"Invalid table key: {key}")
             digit = int(digit_str) * sign
             place = leading_zeros
 
-        return TableId(key=key, digit=digit, place=place, is_marker=False)
+        return TableId(key=key, digit=digit, place=place)
 
 
 @dataclass
 class OccurrenceList:
-    """List of coordinates where a component occurs for one tensor."""
-
     coords: List[Coord] = field(default_factory=list)
+    payloads: List[Optional[str]] = field(default_factory=list)
 
-    def add(self, coord: Coord) -> None:
+    def add(self, coord: Coord, payload: Optional[str] = None) -> None:
         self.coords.append(coord)
+        self.payloads.append(payload)
 
     def __len__(self) -> int:
         return len(self.coords)
 
+    def has(self, coord: Coord) -> bool:
+        return coord in self.coords
+
+    def payload_at(self, coord: Coord) -> Optional[str]:
+        try:
+            return self.payloads[self.coords.index(coord)]
+        except ValueError:
+            return None
+
 
 @dataclass
 class Table:
-    """A single numerical component table with its occurrences."""
-
     tid: TableId
     occurrences: Dict[str, OccurrenceList] = field(default_factory=dict)
-    start: Optional[int] = None
-    end: Optional[int] = None
 
-    def add_occurrence(self, tensor_id: str, coord: Coord) -> None:
+    def add_occurrence(self, tensor_id: str, coord: Coord, payload: Optional[str] = None) -> None:
         if tensor_id not in self.occurrences:
             self.occurrences[tensor_id] = OccurrenceList()
-        self.occurrences[tensor_id].add(coord)
+        self.occurrences[tensor_id].add(coord, payload)
 
     def total_occurrences(self) -> int:
         return sum(len(ol) for ol in self.occurrences.values())
@@ -97,36 +101,28 @@ class Table:
 
 @dataclass
 class TensorMeta:
-    """Metadata for one tensor that participates in the collection."""
-
     tensor_id: str
     shape: Tuple[int, ...]
-    offset: int = 0
-    tables_used: List[str] = field(default_factory=list)
     dtype: str = "float64"
+    tables_used: List[str] = field(default_factory=list)
 
 
 @dataclass
 class MorphTableCollection:
-    """
-    Unified stitched table collection.
-
-    All tables from all tensors live here. Tables with identical
-    (digit, place) identity are shared.
-    """
-
     tables: Dict[str, Table] = field(default_factory=dict)
     tensor_directory: Dict[str, TensorMeta] = field(default_factory=dict)
     table_order: List[str] = field(default_factory=list)
-    boundaries: Dict[str, Any] = field(default_factory=dict)
-    version: str = "phase1-0.1"
+    version: str = "phase1-0.2"
 
     def get_or_create_table(self, key: str) -> Table:
         if key not in self.tables:
-            tid = TableId.from_key(key)
-            self.tables[key] = Table(tid=tid)
+            self.tables[key] = Table(tid=TableId.from_key(key))
             self.table_order.append(key)
         return self.tables[key]
+
+    def table_for(self, digit: int, place: int) -> Table:
+        tid = TableId.make(digit, place)
+        return self.get_or_create_table(tid.key)
 
     def register_tensor(self, tensor_id: str, shape: Tuple[int, ...], dtype: str = "float64") -> None:
         if tensor_id not in self.tensor_directory:
@@ -134,10 +130,10 @@ class MorphTableCollection:
                 tensor_id=tensor_id, shape=shape, dtype=dtype
             )
 
-    def record_usage(self, tensor_id: str, table_key: str) -> None:
+    def record_usage(self, tensor_id: str, key: str) -> None:
         meta = self.tensor_directory[tensor_id]
-        if table_key not in meta.tables_used:
-            meta.tables_used.append(table_key)
+        if key not in meta.tables_used:
+            meta.tables_used.append(key)
 
     def summary(self) -> Dict[str, Any]:
         return {
@@ -146,33 +142,4 @@ class MorphTableCollection:
             "num_tensors": len(self.tensor_directory),
             "table_keys": list(self.table_order),
             "total_occurrences": sum(t.total_occurrences() for t in self.tables.values()),
-        }
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Serializable representation (for later binary serializer)."""
-        return {
-            "version": self.version,
-            "tables": {
-                k: {
-                    "key": t.tid.key,
-                    "digit": t.tid.digit,
-                    "place": t.tid.place,
-                    "is_marker": t.tid.is_marker,
-                    "occurrences": {
-                        tid: [list(c) for c in ol.coords]
-                        for tid, ol in t.occurrences.items()
-                    },
-                }
-                for k, t in self.tables.items()
-            },
-            "tensor_directory": {
-                tid: {
-                    "shape": list(m.shape),
-                    "offset": m.offset,
-                    "tables_used": m.tables_used,
-                    "dtype": m.dtype,
-                }
-                for tid, m in self.tensor_directory.items()
-            },
-            "table_order": self.table_order,
         }
