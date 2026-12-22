@@ -1,41 +1,45 @@
-"""Path A — full reconstruction from the table collection."""
+"""Reconstruct values from positional tables (positional arithmetic)."""
 
 from __future__ import annotations
 
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, Any
 import numpy as np
 
 from .tables import MorphTableCollection, Coord
 
 
-def _collect_contributions(
-    collection: MorphTableCollection,
-    tensor_id: str,
-    coord: Coord,
-) -> Dict:
-    """Gather all table contributions that claim this coordinate."""
-    result = {
-        "has_marker": False,
-        "place0_digits": [],   # ordinary place-0 (tens or one-digit)
-        "units_digit": None,   # from "uN" keys (place == -2)
-        "frac": {},            # place -> digit
-    }
+def _collect(collection: MorphTableCollection, tensor_id: str, coord: Coord) -> Dict[str, Any]:
+    digits_by_place: Dict[int, int] = {}
+    has_marker = False
+    sign = 1
+
     for key, table in collection.tables.items():
         ol = table.occurrences.get(tensor_id)
-        if ol is None:
-            continue
-        if coord not in ol.coords:
+        if ol is None or not ol.has(coord):
             continue
         tid = table.tid
-        if tid.is_marker:
-            result["has_marker"] = True
-        elif tid.place == 0:
-            result["place0_digits"].append(tid.digit)
-        elif tid.place == -2:
-            result["units_digit"] = tid.digit
-        else:
-            result["frac"][tid.place] = tid.digit
-    return result
+        payload = ol.payload_at(coord)
+
+        if payload == "11":
+            has_marker = True
+        if payload == "neg":
+            sign = -1
+
+        if tid.place < 0:
+            continue
+
+        digit = tid.digit
+        if digit < 0:
+            sign = -1
+            digit = abs(digit)
+
+        digits_by_place[tid.place] = digit
+
+    return {
+        "digits_by_place": digits_by_place,
+        "has_marker": has_marker,
+        "sign": sign,
+    }
 
 
 def reconstruct_value(
@@ -43,60 +47,37 @@ def reconstruct_value(
     tensor_id: str,
     coord: Coord,
 ) -> float:
-    """Reconstruct a single weight from the tables that claim its coordinate."""
-    info = _collect_contributions(collection, tensor_id, coord)
+    info = _collect(collection, tensor_id, coord)
+    digits = info["digits_by_place"]
+    has_marker = info["has_marker"]
+    sign = info["sign"]
 
-    if (not info["has_marker"]
-            and not info["place0_digits"]
-            and info["units_digit"] is None
-            and not info["frac"]):
+    if not digits and not has_marker:
         return 0.0
 
-    # Sign from any negative contribution
-    sign = 1
-    for d in info["place0_digits"]:
-        if d < 0:
-            sign = -1
-            break
-    if info["units_digit"] is not None and info["units_digit"] < 0:
-        sign = -1
-    for d in info["frac"].values():
-        if d < 0:
-            sign = -1
-            break
+    two_digit = has_marker or (1 in digits)
 
-    place0 = [abs(d) for d in info["place0_digits"]]
-    units = abs(info["units_digit"]) if info["units_digit"] is not None else None
-    frac = {p: abs(d) for p, d in info["frac"].items()}
-
-    if info["has_marker"]:
-        # Two-digit integer rule
-        tens = place0[0] if place0 else 0
-        if units is None:
-            units = 0
+    if two_digit:
+        tens = digits.get(0, 0)
+        units = digits.get(1, 0)
         w = 10.0 * tens + float(units)
-        for place, digit in sorted(frac.items()):
-            w += digit * (10.0 ** -place)
-        return sign * w
     else:
-        # One-digit integer rule
-        d0 = place0[0] if place0 else 0
-        w = float(d0)
-        for place, digit in sorted(frac.items()):
-            w += digit * (10.0 ** -place)
-        return sign * w
+        w = float(digits.get(0, 0))
+
+    for place, digit in sorted(digits.items()):
+        if place >= 2:
+            frac_index = place - 1
+            w += digit * (10.0 ** -frac_index)
+
+    return sign * w
 
 
 def reconstruct_tensor(
     collection: MorphTableCollection,
     tensor_id: str,
 ) -> np.ndarray:
-    """Path A: fully reconstruct the original tensor from the collection."""
     meta = collection.tensor_directory[tensor_id]
-    shape = meta.shape
-    out = np.zeros(shape, dtype=np.float64)
-
-    for coord in np.ndindex(shape):
+    out = np.zeros(meta.shape, dtype=np.float64)
+    for coord in np.ndindex(meta.shape):
         out[coord] = reconstruct_value(collection, tensor_id, coord)
-
     return out
